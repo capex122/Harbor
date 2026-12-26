@@ -51,6 +51,10 @@ struct DetailView: View {
             .frame(maxWidth: .infinity)
             .padding(.bottom, 30)
         }
+        #if DEBUG
+        // scripts/photos.sh photographs both ends of the page.
+        .defaultScrollAnchor(ProcessInfo.processInfo.environment["HARBOR_SCROLL"] == "end" ? .bottom : nil)
+        #endif
         .background(Theme.canvas)
         .navigationTitle(meta.name)
         .navigationBarTitleDisplayMode(.inline)

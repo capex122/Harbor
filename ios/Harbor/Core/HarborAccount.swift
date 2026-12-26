@@ -11,6 +11,8 @@ final class HarborAccount {
 
     nonisolated static let api = "https://harborcommunity.site/themes/api"
     @ObservationIgnored private var token: String?
+    /// Also held here, so a keychain that refuses to store it costs a new sign-in at the next start, not the session.
+    @ObservationIgnored private var refresh: String?
     @ObservationIgnored private var refreshing: Task<Void, Error>?
 
     struct Refused: LocalizedError {
@@ -23,7 +25,8 @@ final class HarborAccount {
 
     init() {
         token = Keychain.get("harbor.token")
-        username = Keychain.get("harbor.refresh") == nil ? nil : (UserDefaults.standard.string(forKey: "harbor.username") ?? "Signed in")
+        refresh = Keychain.get("harbor.refresh")
+        username = refresh == nil ? nil : (UserDefaults.standard.string(forKey: "harbor.username") ?? "Signed in")
     }
 
     /// Lets the tests answer without the real service.
@@ -70,6 +73,7 @@ final class HarborAccount {
     }
     private func keep(_ t: String, _ r: String) {
         token = t
+        refresh = r
         Keychain.set(t, "harbor.token")
         Keychain.set(r, "harbor.refresh")
     }
@@ -80,6 +84,7 @@ final class HarborAccount {
     }
     private func forget() {
         token = nil
+        refresh = nil
         username = nil
         Keychain.set(nil, "harbor.token")
         Keychain.set(nil, "harbor.refresh")
@@ -99,7 +104,7 @@ final class HarborAccount {
     private func renew() async throws {
         if let refreshing { return try await refreshing.value }
         let t = Task {
-            guard let r = Keychain.get("harbor.refresh") else { throw Refused(status: 401, code: "signed_out", message: "Sign in to Harbor again.") }
+            guard let r = refresh else { throw Refused(status: 401, code: "signed_out", message: "Sign in to Harbor again.") }
             do {
                 let o = try await Self.request("POST", "/identity/api/token/refresh", ["refresh": r], token: nil)
                 guard let a = o["token"] as? String, let b = o["refresh"] as? String else { throw URLError(.cannotParseResponse) }

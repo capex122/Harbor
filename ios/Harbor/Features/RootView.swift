@@ -7,6 +7,9 @@ struct RootView: View {
     @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["HARBOR_TAB"] ?? "") ?? .home
     @State private var player = PlayerController.shared
     @State private var pendingAddon: String?
+    #if DEBUG
+    @State private var showsDemoBook = false
+    #endif
     @State private var installError: String?
 
     var body: some View {
@@ -19,7 +22,12 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: $player.isPresented) { PlayerView() }
         #if DEBUG
-        .fullScreenCover(isPresented: .constant(Smoke.demoBook != nil)) {
+        .task {
+            guard Smoke.demoBook != nil else { return }
+            try? await Task.sleep(for: .seconds(1))
+            showsDemoBook = true
+        }
+        .fullScreenCover(isPresented: $showsDemoBook) {
             if let f = Smoke.demoBook { BookReader(target: .file(f, nil), listen: true) }
         }
         #endif

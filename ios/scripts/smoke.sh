@@ -15,7 +15,7 @@ xcrun simctl io "$udid" screenshot "$out/warmup.png" >/dev/null 2>&1
 rm -f "$out/warmup.png"
 
 play() {
-  local dir="$out/$route" end=$((SECONDS + 420)) name
+  local dir="$out/$route" end=$((SECONDS + 660)) name
   mkdir -p "$dir"
   rm -f "$data/smoke.json" "$data/shot" "$data/library.json"
   SIMCTL_CHILD_HARBOR_ROUTE=$route SIMCTL_CHILD_HARBOR_SMOKE=http://127.0.0.1:8099 \

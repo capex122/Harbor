@@ -255,8 +255,10 @@ private struct PanelView: View {
 
     static func label(_ t: TrackInfo) -> String {
         let lang = t.language.map { Lang.name($0) }
-        var parts = [t.name.isEmpty ? (lang ?? "Track") : t.name]
-        if let lang, !t.name.localizedCaseInsensitiveContains(lang) { parts.insert(lang, at: 0) }
+        // The engine calls unnamed tracks "ENG (srt)".
+        let name = t.name.range(of: "^[A-Z]{2,3}(?= \\(|$)", options: .regularExpression).map { r in lang.map { t.name.replacingCharacters(in: r, with: $0) } ?? t.name } ?? t.name
+        var parts = [name.isEmpty ? (lang ?? "Track") : name]
+        if let lang, !name.localizedCaseInsensitiveContains(lang) { parts.insert(lang, at: 0) }
         if t.channels > 2 { parts.append(t.channels == 6 ? "5.1" : t.channels == 8 ? "7.1" : "\(t.channels) ch") }
         if t.isForced { parts.append("Forced") }
         return parts.joined(separator: " · ")

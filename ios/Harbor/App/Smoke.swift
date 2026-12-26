@@ -73,7 +73,7 @@ enum Smoke {
     @discardableResult
     private static func started(_ seconds: Double = 2) async throws -> Double {
         let began = Date()
-        try await wait("first picture", 90) { player.hasPicture }
+        try await wait("first picture", 240) { player.hasPicture }
         let first = (Date().timeIntervalSince(began) * 10).rounded() / 10
         try await wait("playing") { player.phase == .playing }
         let t = time

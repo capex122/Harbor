@@ -18,24 +18,43 @@ defaults:
     working-directory: ios
 
 jobs:
+  clips:
+    name: Test clips
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo sed -i 's#azure.archive.ubuntu.com#archive.ubuntu.com#g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/*
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          bash scripts/make-clips.sh "$RUNNER_TEMP/clips"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clips
+          path: ${{ runner.temp }}/clips
+          retention-days: 1
+
   # One job for both tests: they share a build.
   test:
     name: Unit and playback tests
+    needs: clips
     runs-on: macos-26-intel
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
-      - run: brew install xcodegen ffmpeg && xcodegen && bash scripts/prepare-engine.sh
-      - name: Build and make clips
+      - uses: actions/download-artifact@v4
+        with:
+          name: clips
+          path: ${{ runner.temp }}/clips
+      - run: bash scripts/setup.sh
+      - name: Build
         run: |
-          set -o pipefail
-          bash scripts/make-clips.sh "$RUNNER_TEMP/clips" & clips=$!
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
           echo "udid=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcodebuild build-for-testing -project Harbor.xcodeproj -scheme Harbor -configuration Debug -destination "id=$udid" \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
-          wait $clips
           xcrun simctl bootstatus "$udid" -b
       - name: Unit tests
         run: |
@@ -60,7 +79,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: brew install xcodegen && xcodegen && bash scripts/prepare-engine.sh
+      - run: bash scripts/setup.sh
       - name: Build
         run: |
           xcodebuild build -project Harbor.xcodeproj -scheme Harbor -configuration Release -destination generic/platform=iOS \

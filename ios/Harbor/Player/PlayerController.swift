@@ -23,7 +23,7 @@ struct PlayRequest: Identifiable {
     /// Tried in order when this source fails.
     var alternatives: [RankedStream] = []
 
-    static func make(_ s: RankedStream, meta: Meta, video: Video, alternatives: [RankedStream]) -> PlayRequest? {
+    @MainActor static func make(_ s: RankedStream, meta: Meta, video: Video, alternatives: [RankedStream]) -> PlayRequest? {
         guard let url = SourceFinder.playURL(s.item) else { return nil }
         let isEpisode = video.id != meta.id && video.episode != nil
         return PlayRequest(

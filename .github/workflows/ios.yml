@@ -87,12 +87,13 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Harbor.app Payload/
           lipo -archs Payload/Harbor.app/Harbor
-          zip -qry Harbor-unsigned.ipa Payload
-          ls -l Harbor-unsigned.ipa
+          zip -qry build.ipa Payload
+          python3 scripts/package.py build.ipa Harbor.ipa
+          ls -l Harbor.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: Harbor-ipa
-          path: ios/Harbor-unsigned.ipa
+          path: ios/Harbor.ipa
 
   manga:
     name: Manga server queries

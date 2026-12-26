@@ -379,7 +379,7 @@ final class HarborSync {
         }
     }
 
-    static func items(_ doc: [String: Any]) -> [String: Any] { doc["items"] as? [String: Any] ?? [:] }
+    nonisolated static func items(_ doc: [String: Any]) -> [String: Any] { doc["items"] as? [String: Any] ?? [:] }
     /// Records that were deleted elsewhere. A partial document only left some out.
     static func removed(_ new: [String: Any], _ old: [String: Any]) -> Set<String> {
         new["partial"] as? Bool == true ? [] : Set(items(old).keys).subtracting(items(new).keys)

@@ -1,0 +1,93 @@
+name: iOS
+
+on:
+  push:
+    branches: [ios-app]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: ios
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen
+      - name: Test
+        run: |
+          set -o pipefail
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          xcodebuild test -project Harbor.xcodeproj -scheme Harbor -destination "id=$udid" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | grep -E "error:|warning: .*Harbor/|Test Case.*(passed|failed)|\*\* |Executed" || true
+          test "${PIPESTATUS[0]}" -eq 0
+
+  player:
+    name: Playback test
+    runs-on: xcode-27
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen ffmpeg && xcodegen
+      - name: Build and make clips
+        run: |
+          set -o pipefail
+          bash scripts/make-clips.sh "$RUNNER_TEMP/clips" & clips=$!
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          echo "udid=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcodebuild build -project Harbor.xcodeproj -scheme Harbor -configuration Debug -destination "id=$udid" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
+          wait $clips
+          xcrun simctl bootstatus "$udid" -b
+      - name: Play
+        run: bash scripts/smoke.sh "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app "$RUNNER_TEMP/clips" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playback
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  ipa:
+    name: IPA
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen
+      - name: Build
+        run: |
+          xcodebuild build -project Harbor.xcodeproj -scheme Harbor -configuration Release -destination generic/platform=iOS \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Harbor.app Payload/
+          lipo -archs Payload/Harbor.app/Harbor
+          zip -qry Harbor-unsigned.ipa Payload
+          ls -l Harbor-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Harbor-ipa
+          path: ios/Harbor-unsigned.ipa
+
+  manga:
+    name: Manga server queries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the queries against a real Suwayomi server
+        run: |
+          docker run -d -p 4567:4567 --name suwayomi ghcr.io/suwayomi/suwayomi-server:stable
+          python3 scripts/check-suwayomi.py || { docker logs --tail 40 suwayomi; exit 1; }

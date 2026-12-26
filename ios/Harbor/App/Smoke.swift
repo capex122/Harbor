@@ -1,0 +1,169 @@
+#if DEBUG
+import AetherEngine
+import SwiftUI
+
+/// Plays real clips through the same controller and screen the user gets, and writes what happened to
+/// Documents/smoke.json. Started by scripts/smoke.sh; not part of release builds.
+@MainActor
+enum Smoke {
+    private static let env = ProcessInfo.processInfo.environment
+    static var isRequested: Bool { env["HARBOR_SMOKE"] != nil }
+    private static let player = PlayerController.shared
+    private static var results: [[String: Any]] = []
+
+    struct Failed: Error { var message: String }
+    private static func check(_ ok: Bool, _ message: String) throws { if !ok { throw Failed(message: message) } }
+
+    private static func wait(_ what: String, _ seconds: Double = 25, _ test: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(seconds)
+        while !test() {
+            if let f = player.failure { throw Failed(message: "\(what): player reported \(f)") }
+            if Date() > end { throw Failed(message: "\(what): not reached in \(Int(seconds)) s (phase \(player.phase), time \(time))") }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+    private static var time: Double { player.engine?.currentTime ?? 0 }
+
+    /// Asks the script on the Mac for a screenshot and waits until it is taken.
+    private static func shot(_ name: String) async {
+        let f = URL.documentsDirectory.appending(path: "shot")
+        try? Data(name.utf8).write(to: f)
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: f.path) { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    private static func request(_ base: String, _ file: String, id: String) -> PlayRequest {
+        var r = PlayRequest(title: file, url: URL(string: "\(base)/\(file)")!)
+        r.meta = Meta(id: "smoke-\(id)", type: "movie", name: file)
+        r.video = Video(id: "smoke-\(id)", title: file)
+        return r
+    }
+
+    private static func run(_ name: String, _ body: () async throws -> [String: Any]) async {
+        let began = Date()
+        var row: [String: Any] = ["name": name]
+        do { row.merge(try await body()) { $1 }; row["ok"] = true }
+        catch let e as Failed { row["ok"] = false; row["error"] = e.message }
+        catch { row["ok"] = false; row["error"] = "\(error)" }
+        row["seconds"] = (Date().timeIntervalSince(began) * 10).rounded() / 10
+        if let e = player.engine {
+            row["route"] = "\(e.videoRoute)"
+            row["audio"] = "\(e.audioDelivery)"
+            row["size"] = "\(e.sourceVideoWidth)x\(e.sourceVideoHeight)"
+        }
+        results.append(row)
+        print("SMOKE \(row)")
+        player.close()
+        try? await Task.sleep(for: .milliseconds(700))
+    }
+
+    private static func started(_ seconds: Double = 2) async throws {
+        try await wait("first picture") { player.hasPicture }
+        try await wait("playing") { player.phase == .playing }
+        let t = time
+        try await wait("time advances") { time >= t + seconds }
+        try check(player.engine?.audioDelivery != .droppedNoPipeline, "the sound was dropped")
+    }
+
+    static func run() async {
+        guard let base = env["HARBOR_SMOKE"] else { return }
+        AppSettings.shared.subtitleLanguage = "en"
+        AppSettings.shared.subtitlesOn = true
+        AppSettings.shared.autoplayNext = false
+
+        await run("mkv-h264 play pause seek subtitles") {
+            player.play(request(base, "h264.mkv", id: "mkv"))
+            try await started()
+            try check(player.duration > 50, "wrong length \(player.duration)")
+            try check(player.audioTracks.count == 2, "\(player.audioTracks.count) audio tracks")
+            try check(player.subtitleTracks.count == 1, "\(player.subtitleTracks.count) subtitle tracks")
+            try await wait("subtitle chosen") { player.activeSubtitle != nil }
+            try await wait("subtitle lines") { player.engine?.subtitleCues.isEmpty == false }
+            await shot("player-mkv")
+            player.toggle()
+            try await wait("paused") { player.phase == .paused }
+            let p = time
+            try? await Task.sleep(for: .seconds(1.5))
+            try check(abs(time - p) < 0.3, "time moved while paused")
+            try check(!UIApplication.shared.isIdleTimerDisabled, "the screen is kept awake while paused")
+            let idle = await cpu(3)
+            player.toggle()
+            try await wait("resumed") { player.phase == .playing && time > p + 0.5 }
+            player.seek(to: 40)
+            try await wait("seek") { player.phase == .playing && time > 40.5 && time < 50 }
+            if let other = player.audioTracks.first(where: { $0.id != player.activeAudio }) {
+                player.selectAudio(other)
+                try await wait("audio switch") { player.activeAudio == other.id && player.phase == .playing }
+                let t = time
+                try await wait("time advances after audio switch") { time > t + 1 }
+            }
+            await shot("player-seeked")
+            return ["cpuPaused": idle, "cpuPlaying": await cpu(3)]
+        }
+        await run("resume where it stopped") {
+            guard let at = Library.shared.resumePosition("smoke-mkv", videoId: "smoke-mkv") else { throw Failed(message: "no position was saved") }
+            try check(at > 38, "saved \(at)")
+            var r = request(base, "h264.mkv", id: "mkv")
+            r.startAt = at
+            player.play(r)
+            try await wait("first picture") { player.hasPicture }
+            try await wait("playing") { player.phase == .playing }
+            try check(time > at - 6, "started at \(time), not \(at)")
+            return ["savedAt": at]
+        }
+        await run("mp4-hevc") { player.play(request(base, "hevc.mp4", id: "hevc")); try await started(); await shot("player-hevc"); return [:] }
+        await run("webm-vp9") { player.play(request(base, "vp9.webm", id: "vp9")); try await started(); await shot("player-vp9"); return [:] }
+        await run("hls") { player.play(request(base, "hls/index.m3u8", id: "hls")); try await started(); return [:] }
+        await run("mpegts as live channel") {
+            var r = PlayRequest(title: "Channel", url: URL(string: "\(base)/live.ts")!)
+            r.isLive = true
+            player.play(r)
+            try await started()
+            return [:]
+        }
+        await run("broken source falls back to the next one") {
+            var r = request(base, "missing.mkv", id: "fallback")
+            var good = StreamItem(title: "1080p", url: "\(base)/h264.mkv")
+            good.addonName = "Test"
+            r.alternatives = StreamRanker(quality: .balanced).rank([good])
+            player.play(r)
+            try await started()
+            try check(player.request?.url.lastPathComponent == "h264.mkv", "still on \(player.request?.url.lastPathComponent ?? "")")
+            return [:]
+        }
+        await run("unplayable source shows an error") {
+            player.play(request(base, "missing.mkv", id: "missing"))
+            let end = Date().addingTimeInterval(30)
+            while player.failure == nil, Date() < end { try? await Task.sleep(for: .milliseconds(100)) }
+            try check(player.failure != nil, "no error was shown")
+            await shot("player-error")
+            return [:]
+        }
+        await run("quick source changes") {
+            for f in ["h264.mkv", "hevc.mp4", "h264.mkv"] { player.play(request(base, f, id: "quick")); try? await Task.sleep(for: .milliseconds(250)) }
+            try await started()
+            try check(player.duration > 50, "the wrong clip is playing")
+            return [:]
+        }
+        await run("closed player is idle") {
+            try? await Task.sleep(for: .seconds(2))
+            let c = await cpu(5)
+            try check(c < 8, "the closed player still uses \(c)% of a core")
+            return ["cpuIdle": c]
+        }
+        let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: URL.documentsDirectory.appending(path: "smoke.json"), options: .atomic)
+    }
+
+    /// Processor use of the whole app in percent of one core.
+    private static func cpu(_ seconds: Double) async -> Double {
+        func used() -> Double {
+            var u = rusage()
+            getrusage(RUSAGE_SELF, &u)
+            return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
+        }
+        let a = used(), t = Date()
+        try? await Task.sleep(for: .seconds(seconds))
+        return ((used() - a) / Date().timeIntervalSince(t) * 1000).rounded() / 10
+    }
+}
+#endif

@@ -1,0 +1,7 @@
+Harbor.xcodeproj/
+build/
+Payload/
+*.ipa
+*.log
+.DS_Store
+__pycache__/

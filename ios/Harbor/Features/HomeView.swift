@@ -1,0 +1,358 @@
+import SwiftUI
+
+struct CatalogRef: Hashable, Identifiable {
+    var title: String
+    var transport: String
+    var type: String
+    var catalog: String
+    var genre: String?
+    var genres: [String] = []
+    var paged = false
+    var id: String { "\(transport)|\(type)|\(catalog)|\(genre ?? "")" }
+
+    func load(skip: Int = 0) async throws -> [Meta] {
+        var extras: [(String, String)] = []
+        if let genre { extras.append(("genre", genre)) }
+        if skip > 0 { extras.append(("skip", String(skip))) }
+        return try await AddonClient.catalog(transport, type: type, id: catalog, extras: extras)
+    }
+}
+
+struct HomeView: View {
+    enum Filter: String, CaseIterable { case all = "All", movies = "Movies", shows = "Shows", anime = "Anime" }
+    @State private var store = AddonStore.shared
+    @State private var library = Library.shared
+    @State private var filter = Filter.all
+    @State private var hero: Meta?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 26) {
+                if let hero { HeroView(meta: hero) }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(Filter.allCases, id: \.self) { f in Chip(title: f.rawValue, on: filter == f) { filter = f } }
+                    }
+                    .padding(.horizontal)
+                }
+                .scrollIndicators(.hidden)
+                if filter == .all, !library.continueWatching.isEmpty { continueRow }
+                ForEach(rows) { CatalogRow(ref: $0) }
+                if store.addons.isEmpty { emptyState }
+            }
+            .padding(.bottom, 24)
+        }
+        .background(Theme.canvas)
+        .navigationTitle("Harbor")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(filter.rawValue)|\(store.enabled.count)") {
+            if let list = try? await rows.first?.load() { hero = list.first { $0.background != nil } ?? list.first }
+        }
+        .refreshable {
+            await store.start()
+            try? await StremioAccount.shared.sync(force: true)
+        }
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        if store.isLoading { ProgressView().frame(maxWidth: .infinity).padding(60) } else {
+            Message(title: "Nothing loaded", icon: "wifi.slash", text: "Check your connection, then pull down to try again.")
+        }
+    }
+
+    private var rows: [CatalogRef] {
+        var out: [CatalogRef] = []
+        for a in store.enabled {
+            for c in a.manifest.catalogs ?? [] where !c.requiresExtra {
+                let isAnime = c.type == "anime" || c.id.contains("anime") || a.manifest.id.contains("kitsu")
+                switch filter {
+                case .all: break
+                case .movies: if isAnime || c.type != "movie" { continue }
+                case .shows: if isAnime || c.type != "series" { continue }
+                case .anime: if !isAnime { continue }
+                }
+                let kind = isAnime ? "" : c.type == "movie" ? "movies" : c.type == "series" ? "shows" : c.type
+                let base = c.name ?? a.manifest.name
+                out.append(CatalogRef(title: isAnime ? base : "\(base) \(kind)", transport: a.transportUrl, type: c.type, catalog: c.id,
+                                      genres: c.genres, paged: c.supports("skip")))
+            }
+        }
+        // The desktop app fills these pages with genre rails too.
+        if filter == .movies || filter == .shows, store.enabled.contains(where: { $0.transportUrl == AddonClient.cinemeta }) {
+            for g in ["Action", "Comedy", "Drama", "Thriller", "Animation", "Crime", "Sci-Fi", "Horror", "Family", "Documentary"]
+            where !(g == "Horror" && filter == .shows) {
+                out.append(CatalogRef(title: g, transport: AddonClient.cinemeta, type: filter == .movies ? "movie" : "series",
+                                      catalog: "top", genre: g, paged: true))
+            }
+        }
+        return out
+    }
+
+    private var continueRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Continue watching").font(.title3.bold()).padding(.horizontal)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(library.continueWatching.prefix(20)) { e in
+                        NavigationLink(value: e.meta) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                RemoteImage(e.background ?? e.poster, side: 230).frame(width: 230, height: 130)
+                                    .background(Theme.surface)
+                                    .overlay(alignment: .bottom) { ProgressLine(value: e.current?.fraction ?? 0).padding(8) }
+                                    .clipShape(.rect(cornerRadius: 12))
+                                Text(e.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(e.episodeLabel ?? remaining(e)).font(.caption).foregroundStyle(Theme.muted)
+                            }
+                            .frame(width: 230, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Remove from this row", systemImage: "eye.slash") { library.removeFromContinue(e.id) }
+                        }
+                    }
+                }
+                .padding(.horizontal)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+    private func remaining(_ e: LibraryEntry) -> String {
+        guard let p = e.current else { return "" }
+        return "\(max(1, Int((p.duration - p.position) / 60))) min left"
+    }
+}
+
+private struct HeroView: View {
+    var meta: Meta
+    var body: some View {
+        NavigationLink(value: meta) {
+            RemoteImage(meta.background ?? meta.poster, side: 430, placeholder: "").frame(height: 300)
+                .overlay {
+                    LinearGradient(colors: [.clear, Theme.canvas.opacity(0.35), Theme.canvas], startPoint: .top, endPoint: .bottom)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(meta.name).font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7)
+                        FactsLine(meta: meta)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .padding()
+                }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct FactsLine: View {
+    var meta: Meta
+    var body: some View {
+        HStack(spacing: 10) {
+            if let r = meta.imdbRating {
+                Label(r, systemImage: "star.fill").foregroundStyle(Theme.accent).accessibilityLabel("Rated \(r)")
+            }
+            if let y = meta.releaseInfo { Text(y) }
+            if let r = meta.runtime { Text(r) }
+            if let g = meta.genres?.prefix(2), !g.isEmpty { Text(g.joined(separator: ", ")).lineLimit(1) }
+        }
+        .font(.subheadline).foregroundStyle(Theme.muted)
+    }
+}
+
+struct PosterCard: View {
+    var meta: Meta
+    var width: CGFloat? = 118
+    @State private var library = Library.shared
+    var body: some View {
+        NavigationLink(value: meta) {
+            VStack(alignment: .leading, spacing: 6) {
+                RemoteImage(meta.poster, side: 190)
+                    .aspectRatio(2 / 3, contentMode: .fit)
+                    .background(Theme.surface)
+                    .clipShape(.rect(cornerRadius: 10))
+                Text(meta.name).font(.caption.weight(.medium)).lineLimit(1)
+            }
+            .frame(width: width)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(meta.name)
+        .contextMenu {
+            Button(library.isSaved(meta.id) ? "Remove from library" : "Add to library",
+                   systemImage: library.isSaved(meta.id) ? "bookmark.slash" : "bookmark") { library.toggleSaved(meta) }
+        }
+    }
+}
+
+/// Loads only when it scrolls into view.
+private struct CatalogRow: View {
+    var ref: CatalogRef
+    @State private var items: [Meta] = []
+    @State private var failed = false
+
+    var body: some View {
+        if failed { Color.clear.frame(height: 0) } else {
+            VStack(alignment: .leading, spacing: 10) {
+                NavigationLink(value: ref) {
+                    HStack(spacing: 5) {
+                        Text(ref.title).font(.title3.bold())
+                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Theme.muted)
+                    }
+                    .frame(minHeight: 32).contentShape(.rect)
+                }
+                .buttonStyle(.plain).padding(.horizontal)
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 12) {
+                        if items.isEmpty {
+                            ForEach(0..<4, id: \.self) { _ in
+                                RoundedRectangle(cornerRadius: 10).fill(Theme.surface).frame(width: 118, height: 177)
+                                    .frame(maxHeight: .infinity, alignment: .top)
+                            }
+                        }
+                        ForEach(items) { PosterCard(meta: $0) }
+                    }
+                    .padding(.horizontal)
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: 202)
+            }
+            .task(id: ref) {
+                guard items.isEmpty else { return }
+                do { items = Array(try await ref.load().prefix(30)); failed = items.isEmpty }
+                catch { if !Task.isCancelled { failed = true } }
+            }
+        }
+    }
+}
+
+struct CatalogView: View {
+    var ref: CatalogRef
+    @State private var genre: String?
+    @State private var items: [Meta] = []
+    @State private var isLoading = false
+    @State private var atEnd = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            PosterGrid(items: items) { Task { await more() } }
+            if isLoading { ProgressView().padding() }
+            if items.isEmpty, !isLoading, let error { Message(title: "Could not load", icon: "wifi.slash", text: error) }
+        }
+        .background(Theme.canvas)
+        .navigationTitle(ref.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !ref.genres.isEmpty {
+                Menu(genre ?? "Genre") {
+                    Picker("Genre", selection: $genre) {
+                        Text("All").tag(String?.none)
+                        ForEach(ref.genres, id: \.self) { Text($0).tag(String?.some($0)) }
+                    }
+                }
+            }
+        }
+        .task(id: genre) {
+            items = []
+            atEnd = false
+            isLoading = false
+            await more()
+        }
+    }
+
+    private func more() async {
+        guard !isLoading, !atEnd, items.isEmpty || ref.paged else { return }
+        isLoading = true
+        error = nil
+        var r = ref
+        r.genre = genre ?? ref.genre
+        let asked = genre
+        do {
+            let page = try await r.load(skip: items.count)
+            guard asked == genre else { return }
+            let known = Set(items.map(\.id))
+            let new = page.filter { !known.contains($0.id) }
+            items += new
+            atEnd = new.isEmpty
+        } catch {
+            guard asked == genre else { return }
+            self.error = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+struct PosterGrid: View {
+    var items: [Meta]
+    var reachedEnd: () -> Void = {}
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 12)], spacing: 16) {
+            ForEach(items) { m in
+                PosterCard(meta: m, width: nil).onAppear { if m.id == items.last?.id { reachedEnd() } }
+            }
+        }
+        .padding()
+    }
+}
+
+struct SearchView: View {
+    @State private var query = ProcessInfo.processInfo.environment["HARBOR_QUERY"] ?? ""
+    @State private var groups: [(title: String, items: [Meta])] = []
+    @State private var isSearching = false
+    @State private var store = AddonStore.shared
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                if isSearching { ProgressView().frame(maxWidth: .infinity).padding() }
+                ForEach(groups, id: \.title) { g in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(g.title).font(.title3.bold()).padding(.horizontal)
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 12) { ForEach(g.items) { PosterCard(meta: $0) } }.padding(.horizontal)
+                        }
+                        .scrollIndicators(.hidden).frame(height: 202)
+                    }
+                }
+                if groups.isEmpty, !isSearching {
+                    if query.count < 2 { Message(title: "Search", icon: "magnifyingglass", text: "Find movies, shows and anime from all your addons.") }
+                    else { ContentUnavailableView.search(text: query) }
+                }
+            }
+            .padding(.vertical)
+        }
+        .background(Theme.canvas)
+        .navigationTitle("Search")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, anime")
+        .autocorrectionDisabled()
+        .task(id: "\(query)|\(store.enabled.count)") { await search() }
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2 else { groups = []; isSearching = false; return }
+        // Wait for a pause in typing, so a word costs one request and not eight.
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        isSearching = true
+        let targets = store.enabled.flatMap { a in (a.manifest.catalogs ?? []).filter { $0.supports("search") }.map { (a, $0) } }
+        let found = await withTaskGroup(of: (Int, String, [Meta]).self) { group in
+            for (i, (a, c)) in targets.enumerated() {
+                group.addTask {
+                    let items = (try? await AddonClient.catalog(a.transportUrl, type: c.type, id: c.id, extras: [("search", q)])) ?? []
+                    let name = a.manifest.id.contains("kitsu") ? "Anime" : c.type == "movie" ? "Movies" : c.type == "series" ? "Shows" : c.type.capitalized
+                    return (i, name, items)
+                }
+            }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        guard !Task.isCancelled else { return }
+        var out: [(title: String, items: [Meta])] = []
+        for (_, title, items) in found.sorted(by: { $0.0 < $1.0 }) where !items.isEmpty {
+            if let i = out.firstIndex(where: { $0.title == title }) {
+                let known = Set(out[i].items.map(\.id))
+                out[i].items += items.filter { !known.contains($0.id) }
+            } else { out.append((title, items)) }
+        }
+        groups = out
+        isSearching = false
+    }
+}

@@ -1,0 +1,194 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MusicView: View {
+    @State private var server = Subsonic.saved
+    @State private var query = ""
+    @State private var chart: [Track] = []
+    @State private var found: [Track] = []
+    @State private var albums: [Album] = []
+    @State private var local: [Track] = []
+    @State private var error: String?
+    @State private var connecting = false
+    @State private var importing = false
+
+    var body: some View {
+        List {
+            if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.accent).listRowBackground(Color.clear) }
+            if !query.isEmpty { tracks("Results", found) } else {
+                if let server {
+                    Section("Newest on your server") {
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 12) {
+                                ForEach(albums) { a in
+                                    NavigationLink { AlbumView(server: server, album: a) } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            RemoteImage(url: a.artwork, side: 130, placeholder: "music.note").frame(width: 130, height: 130).background(Theme.surface).clipShape(.rect(cornerRadius: 10))
+                                            Text(a.title).font(.caption.weight(.semibold)).lineLimit(1)
+                                            Text(a.artist).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                                        }
+                                        .frame(width: 130)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .scrollIndicators(.hidden).frame(height: 170)
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                Section("On this iPhone") {
+                    ForEach(Array(local.enumerated()), id: \.element.id) { i, t in TrackRow(track: t) { MusicPlayer.shared.play(local, at: i) } }
+                    Button("Import audio files", systemImage: "square.and.arrow.down") { importing = true }
+                }
+                .listRowBackground(Theme.surface)
+                tracks("Top tracks, 30-second previews", chart)
+                Section {
+                    if server == nil { Button("Connect a music server", systemImage: "server.rack") { connecting = true } }
+                    else { Button("Disconnect server", role: .destructive) { Subsonic.save(nil); server = nil; albums = [] } }
+                } footer: { Text("Full songs come from your own files or from a Subsonic-compatible server such as Navidrome.") }
+                    .listRowBackground(Theme.surface)
+            }
+        }
+        .harborList()
+        .navigationTitle("Music")
+        .searchable(text: $query, prompt: "Songs and artists")
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) {
+            if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Music"); Task { local = await MusicPlayer.localTracks() } }
+        }
+        .sheet(isPresented: $connecting) {
+            ServerForm(title: "Music server", placeholder: "http://192.168.1.20:4533", needsLogin: true) { base, user, pass in
+                let s = Subsonic(base: base, user: user, password: pass)
+                try await s.ping()
+                Subsonic.save(s)
+                server = s
+            }
+        }
+        .task { local = await MusicPlayer.localTracks() }
+        .task(id: server?.base) {
+            do {
+                error = nil
+                if chart.isEmpty { chart = try await Deezer.chart() }
+                if let server { albums = try await server.albums() }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+        .task(id: query) {
+            guard query.count > 1 else { found = []; return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            async let mine = server?.search(query)
+            async let previews = Deezer.search(query)
+            let a = (try? await mine) ?? [], b = (try? await previews) ?? []
+            if !Task.isCancelled { found = a + b }
+        }
+    }
+    private func tracks(_ title: String, _ list: [Track]) -> some View {
+        Section(title) { ForEach(Array(list.enumerated()), id: \.element.id) { i, t in TrackRow(track: t) { MusicPlayer.shared.play(list, at: i) } } }
+            .listRowBackground(Theme.surface)
+    }
+}
+
+private struct TrackRow: View {
+    var track: Track
+    var play: () -> Void
+    @State private var music = MusicPlayer.shared
+    var body: some View {
+        Button(action: play) {
+            HStack(spacing: 12) {
+                RemoteImage(url: track.artwork, side: 44, placeholder: "music.note").frame(width: 44, height: 44).background(Theme.elevated).clipShape(.rect(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(music.current?.id == track.id ? Theme.accent : Theme.ink)
+                    Text(track.artist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if track.isPreview { Text("Preview").font(.caption2).foregroundStyle(Theme.muted) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AlbumView: View {
+    var server: Subsonic
+    var album: Album
+    @State private var songs: [Track] = []
+    @State private var error: String?
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(Theme.accent) }
+            ForEach(Array(songs.enumerated()), id: \.element.id) { i, t in TrackRow(track: t) { MusicPlayer.shared.play(songs, at: i) }.listRowBackground(Theme.surface) }
+        }
+        .harborList()
+        .overlay { if songs.isEmpty, error == nil { ProgressView() } }
+        .navigationTitle(album.title).navigationBarTitleDisplayMode(.inline)
+        .task { do { songs = try await server.songs(album) } catch { self.error = error.localizedDescription } }
+    }
+}
+
+struct MiniPlayer: View {
+    @State private var music = MusicPlayer.shared
+    @State private var open = false
+    var body: some View {
+        if let t = music.current {
+            HStack(spacing: 12) {
+                Button { open = true } label: {
+                    HStack(spacing: 12) {
+                        RemoteImage(url: t.artwork, side: 40, placeholder: "music.note").frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 6))
+                        VStack(alignment: .leading) {
+                            Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(music.error ?? t.artist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                Button(music.isPlaying ? "Pause" : "Play", systemImage: music.isPlaying ? "pause.fill" : "play.fill") { music.toggle() }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                Button("Stop", systemImage: "xmark") { music.stop() }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Theme.elevated, in: .rect(cornerRadius: 14))
+            .padding(.horizontal, 8).padding(.bottom, 6)
+            .sheet(isPresented: $open) { NowPlayingView() }
+        }
+    }
+}
+
+private struct NowPlayingView: View {
+    @State private var music = MusicPlayer.shared
+    @State private var dragging: Double?
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 26) {
+            RemoteImage(url: music.current?.artwork, side: 320, placeholder: "music.note").frame(maxWidth: 320).aspectRatio(1, contentMode: .fit)
+                .background(Theme.surface).clipShape(.rect(cornerRadius: 18))
+            VStack(spacing: 4) {
+                Text(music.current?.title ?? "").font(.title2.bold()).lineLimit(2).multilineTextAlignment(.center)
+                Text(music.current?.artist ?? "").foregroundStyle(Theme.muted)
+                if music.current?.isPreview == true { Text("30-second preview").font(.caption).foregroundStyle(Theme.muted) }
+            }
+            // One redraw a second, and only while this sheet is open and something plays.
+            TimelineView(.animation(minimumInterval: 1, paused: !music.isPlaying)) { _ in
+                let length = max(music.duration, 1), now = dragging ?? music.time
+                VStack {
+                    Slider(value: .init(get: { min(now, length) }, set: { dragging = $0 }), in: 0...length) { editing in
+                        if !editing, let d = dragging { music.seek(d); dragging = nil }
+                    }
+                    .accessibilityLabel("Position")
+                    HStack { Text(clock(now)); Spacer(); Text(clock(length)) }.font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
+                }
+            }
+            HStack(spacing: 44) {
+                Button("Previous", systemImage: "backward.fill") { music.previous() }
+                Button(music.isPlaying ? "Pause" : "Play", systemImage: music.isPlaying ? "pause.fill" : "play.fill") { music.toggle() }.font(.system(size: 44))
+                Button("Next", systemImage: "forward.fill") { music.next() }.disabled(music.index + 1 >= music.queue.count)
+            }
+            .labelStyle(.iconOnly).font(.title).foregroundStyle(Theme.ink)
+        }
+        .padding(28).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.canvas)
+        .presentationDragIndicator(.visible)
+        .onChange(of: music.current == nil) { _, gone in if gone { dismiss() } }
+    }
+    private func clock(_ s: Double) -> String { let t = Int(max(0, s)); return String(format: "%d:%02d", t / 60, t % 60) }
+}

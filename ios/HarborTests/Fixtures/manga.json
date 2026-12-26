@@ -1,0 +1,3 @@
+{ "name": "Test repository", "plugins": [
+  { "id": "demo", "name": "Demo plugin", "version": "1.2", "lang": "en", "entry": "demo.js" },
+  { "id": "broken", "name": "Broken plugin", "version": "1", "lang": "en", "entry": "broken.js" } ] }

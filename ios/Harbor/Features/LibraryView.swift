@@ -18,7 +18,7 @@ struct LibraryView: View {
         .background(Theme.canvas)
         .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
         .toolbar { NavigationLink(value: Route.calendar) { Label("Calendar", systemImage: "calendar") } }
-        .refreshable { try? await StremioAccount.shared.sync(force: true) }
+        .refreshable { try? await StremioAccount.shared.sync(force: true); await HarborSync.shared.sync(force: true) }
     }
 }
 

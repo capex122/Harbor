@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Harbor
 
@@ -175,5 +176,195 @@ final class HarborTests: XCTestCase {
     func testSubsonicToken() {
         let u = Subsonic(base: "http://s", user: "joe", password: "sesame").url("ping", salt: "c19b2d")
         XCTAssertTrue(u?.absoluteString.contains("t=26719a1196d2a940705a59634eb18eab") == true)
+    }
+
+    // MARK: Manga and eBook sources, through the desktop's own code
+
+    private func useFixtures() {
+        let bundle = Bundle(for: HarborTests.self)
+        SourceHTTP.stub = { u in
+            let n = u.lastPathComponent as NSString
+            guard u.host() == "fixture.example", let f = bundle.url(forResource: n.deletingPathExtension, withExtension: n.pathExtension) else { return nil }
+            return (try? Data(contentsOf: f)).map { (200, $0) }
+        }
+    }
+
+    @MainActor func testMangaSources() async throws {
+        useFixtures()
+        defer { SourceHTTP.stub = nil }
+        let store = SourceStore.shared
+        for file in ["manga.json", "mangayomi.json", "site.json"] {
+            let list = try await store.browse(.manga, "https://fixture.example/\(file)")
+            let record: SourceRecord
+            if let site = list.site { store.add(site); record = site } else {
+                let offer = try XCTUnwrap(list.offers.first, file)
+                try await store.install(.manga, offer, repo: list.url)
+                record = try XCTUnwrap(store.records.last)
+                XCTAssertEqual(record.hash?.count, 64)
+                let hash = try XCTUnwrap(record.hash)
+                do { try await store.install(.manga, offer, repo: list.url, expected: "x" + hash); XCTFail("a changed source was installed") } catch {}
+            }
+            defer { store.remove(record) }
+            let source = MangaSource.script(record)
+            let page = try await source.browse(search: "", page: 1)
+            let first = try XCTUnwrap(page.items.first, file)
+            let found = try await source.browse(search: "Lighthouse", page: 1)
+            XCTAssertFalse(found.items.isEmpty, file)
+            let detail = try await source.detail(first)
+            XCTAssertEqual(detail.id, first.id)
+            let chapters = try await source.chapters(first)
+            XCTAssertGreaterThan(chapters.count, 0, file)
+            let pages = try await source.pages(try XCTUnwrap(chapters.last))
+            XCTAssertFalse(pages.isEmpty, file)
+        }
+        let list = try await store.browse(.manga, "https://fixture.example/manga.json")
+        do { try await store.install(.manga, list.offers[1], repo: list.url); XCTFail("a broken source was installed") } catch {}
+        do { _ = try await store.browse(.manga, "http://192.168.1.4/x.json"); XCTFail("a home address was allowed") } catch {}
+    }
+
+    @MainActor func testBookSources() async throws {
+        useFixtures()
+        defer { SourceHTTP.stub = nil }
+        let store = SourceStore.shared
+        for file in ["ebook.json", "ebook-site.json"] {
+            let list = try await store.browse(.ebook, "https://fixture.example/\(file)")
+            let record: SourceRecord
+            if let site = list.site { store.add(site); record = site } else {
+                try await store.install(.ebook, try XCTUnwrap(list.offers.first), repo: list.url)
+                record = try XCTUnwrap(store.records.last)
+            }
+            defer { store.remove(record) }
+            let source = BookSource(record: record)
+            let books = try await source.browse(search: "", page: 1).books
+            let book = try XCTUnwrap(books.first, file)
+            XCTAssertEqual(BookSource.find(try XCTUnwrap(book.parts).provider), source)
+            let chapters = try await source.chapters(book)
+            XCTAssertEqual(chapters.count, 2, file)
+            guard case .text(let p, _) = try await source.content(chapters[0].id) else { return XCTFail(file) }
+            XCTAssertTrue(p.joined(separator: " ").contains("The ships came home in the morning."), "\(p)")
+        }
+    }
+
+    // MARK: Reading aloud
+
+    func testTextOfAPage() {
+        XCTAssertEqual(HTMLText.paragraphs("<html><head><title>No</title></head><body><!-- no --><h1>One &amp; two</h1><p>A&nbsp;b<br/>c <i>d</i>&#8217;s</p><script>x</script><p>* * *</p></body>"),
+                       ["One & two", "A b c d’s"])
+        XCTAssertEqual(HTMLText.decode("a & b &unknown; &#x41;"), "a & b &unknown; A")
+        XCTAssertEqual(Narrator.language(["Il faisait beau ce matin et les enfants jouaient dans le jardin."]), "fr")
+    }
+
+    @MainActor func testNarrationMovesThroughTheBook() async throws {
+        try XCTSkipIf(AVSpeechSynthesisVoice.speechVoices().isEmpty, "this machine has no voices")
+        let book = ReadableBook(id: "test-narration", title: "T", load: { [] }, content: { c in .text(c.id == "a" ? ["One.", "Two."] : ["Three is a longer sentence that takes time."], images: []) })
+        let n = Narrator.shared
+        n.start(book, [BookChapter(id: "a", title: "A"), BookChapter(id: "b", title: "B")], chapter: 0, fraction: 0)
+        let end = Date().addingTimeInterval(60)
+        while n.chapter == 0, n.isActive, Date() < end { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(n.chapter, 1)
+        n.pause()
+        XCTAssertEqual(n.phase == .speaking, false)
+        n.stop()
+        XCTAssertFalse(n.isActive)
+    }
+
+    // MARK: Harbor account
+
+    @MainActor func testSharedIds() {
+        XCTAssertTrue(HarborSync.isRecordId("tt1:1:2"))
+        XCTAssertFalse(HarborSync.isRecordId("local:x"))
+        XCTAssertFalse(HarborSync.isRecordId("a/b"))
+        XCTAssertTrue(HarborSync.isPublic("/chapter-1.html"))
+        XCTAssertTrue(HarborSync.isPublic("https://a.example.com/x"))
+        XCTAssertFalse(HarborSync.isPublic("/home/me/x"))
+        XCTAssertFalse(HarborSync.isPublic("C:/x"))
+        XCTAssertNil(HarborSync.portableImage("https://a.example.com/x.jpg?key=1"))
+        XCTAssertNil(HarborSync.portableImage("https://nas.local/x.jpg"))
+        XCTAssertNil(HarborSync.portableImage("http://a.example.com/x.jpg"))
+        XCTAssertTrue(WatchDoc.split("tt1|s2e3") == ("tt1", 2, 3))
+        XCTAssertTrue(WatchDoc.split("tt1") == ("tt1", nil, nil))
+        XCTAssertEqual(Book.parts(Book.route("plugin:books", "/title-1.html"))?.item, "/title-1.html")
+    }
+
+    @MainActor func testSyncBothWaysAndConflict() async throws {
+        let now = (Date().timeIntervalSince1970 * 1000).rounded()
+        var docs: [String: (Int, [String: Any])] = [
+            "account:profiles": (1, ["profiles": [["syncId": "p1", "name": "Me", "isPrimary": true], ["syncId": "p2", "name": "Gone", "deletedAt": 5]]]),
+            "p1:watchstate": (2, ["v": 1, "items": [
+                "owner-1": ["kind": "owner-1", "rows": [String: Any]()],
+                "list": ["kind": "list", "rows": ["tt901": ["id": "tt901", "name": "Listed", "type": "movie", "addedAt": now, "extra": 7]]],
+                "watching": ["kind": "watching", "rows": ["tt902": ["id": "tt902", "name": "Show", "type": "series", "season": 1, "episode": 2,
+                                                                   "positionMs": 60_000, "durationMs": 600_000, "t": now]]],
+            ]]),
+            "p1:manga": (3, ["v": 1, "items": ["src::m1": ["p": ["id": "src::m1", "title": "M", "sourceId": "all", "chapterId": "src::c1", "chapterLabel": "1", "page": 3,
+                                                               "totalPages": 9, "updatedAt": 5], "r": ["src::c0"]]]]),
+            "p1:ebookreader": (4, ["v": 1, "items": ["source:plugin%3Abooks:one": ["bookmarks": [["id": "keep"]], "resume": ["chapterId": "c1", "chapterTitle": "One", "updatedAt": 5], "line": 4]]]),
+        ]
+        var rev = 4, pushes = 0, expired = true
+        HarborAccount.stub = { method, path, body, token in
+            if path.hasSuffix("/login") { return (200, ["token": "old", "refresh": "r1", "user": ["username": "tester"]]) }
+            if path.hasSuffix("/token/refresh") {
+                guard body?["refresh"] as? String == "r1" else { return (401, ["error": "refresh_invalid"]) }
+                expired = false
+                return (200, ["token": "new", "refresh": "r2"])
+            }
+            if path.hasSuffix("/auth/logout") { return (200, [:]) }
+            if expired || token != "new" { return (401, ["error": "unauthorized"]) }
+            if path.contains("/sync/v1/state") {
+                return (200, ["rev": rev, "docs": docs.map { ["key": $0.key, "rev": $0.value.0, "at": 1, "value": $0.value.1] as [String: Any] }])
+            }
+            if path.contains("/sync/v1/push"), let w = (body?["writes"] as? [[String: Any]])?.first, let k = w["key"] as? String {
+                pushes += 1
+                // Someone else writes the list just before the first push arrives.
+                if pushes == 1, var d = docs[k] { d.0 += 100; docs[k] = d }
+                let have = docs[k]
+                guard w["baseRev"] as? Int == have?.0 ?? 0 else {
+                    return (200, ["results": [["key": k, "ok": false, "current": ["key": k, "rev": have?.0 ?? 0, "value": have?.1 ?? [:]] as [String: Any]] as [String: Any]]])
+                }
+                rev += 200
+                docs[k] = (rev, w["value"] as? [String: Any] ?? [:])
+                return (200, ["results": [["key": k, "ok": true, "rev": rev] as [String: Any]]])
+            }
+            return (404, [:])
+        }
+        defer { HarborAccount.shared.signOut(); HarborAccount.stub = nil; UserDefaults.standard.removeObject(forKey: "harbor.sync.slot") }
+        UserDefaults.standard.removeObject(forKey: "harbor.sync.slot")
+        try await HarborAccount.shared.signIn(username: "tester", password: "x")
+        let sync = HarborSync.shared
+        await sync.sync(force: true)
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(sync.profiles.map(\.name), ["Me"])
+        XCTAssertTrue(Library.shared.isSaved("tt901"))
+        XCTAssertEqual(Library.shared.entries["tt902"]?.videoId, "tt902:1:2")
+        XCTAssertEqual(Library.shared.entries["tt902"]?.current?.position, 60)
+        XCTAssertEqual(MangaShelf.shared.progress["m1"]?.chapterId, "c1")
+        XCTAssertEqual(MangaShelf.shared.read["m1"], ["c0"])
+        XCTAssertEqual(BookShelf.shared.places["source:plugin%3Abooks:one"]?.line, 4)
+
+        Library.shared.toggleSaved(Meta(id: "tt903", type: "movie", name: "New"))
+        Library.shared.toggleSaved(Meta(id: "tt901", type: "movie", name: "Listed"))
+        MangaShelf.shared.record(Manga(id: "m1", source: "src", title: "M"), MangaChapter(id: "c2", title: "2"), page: 8, of: 9)
+        BookShelf.shared.record("source:plugin%3Abooks:one", BookChapter(id: "c2", title: "Two"), index: 1, of: 2, fraction: 0.5)
+        await sync.sync(force: true)
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(sync.waiting, 0)
+        let watch = HarborSync.items(docs["p1:watchstate"]?.1 ?? [:])
+        XCTAssertNotNil(watch["owner-1"], "groups this app does not know must stay")
+        let list = (watch["list"] as? [String: Any])?["rows"] as? [String: Any]
+        XCTAssertNotNil(list?["tt903"])
+        XCTAssertNil(list?["tt901"])
+        let manga = HarborSync.items(docs["p1:manga"]?.1 ?? [:])["src::m1"] as? [String: Any]
+        XCTAssertEqual((manga?["p"] as? [String: Any])?["chapterId"] as? String, "src::c2")
+        XCTAssertEqual((manga?["p"] as? [String: Any])?["sourceId"] as? String, "all")
+        XCTAssertEqual(manga?["r"] as? [String], ["src::c0", "src::c2"])
+        let reader = HarborSync.items(docs["p1:ebookreader"]?.1 ?? [:])["source:plugin%3Abooks:one"] as? [String: Any]
+        XCTAssertEqual((reader?["bookmarks"] as? [Any])?.count, 1)
+        XCTAssertEqual((reader?["resume"] as? [String: Any])?["chapterId"] as? String, "c2")
+    }
+
+    func testAwardsShowWinsOnceAndFirst() {
+        let a = TitleFactsLoader.sorted([.init(name: "X Prize", year: 2020, won: true), .init(name: "Academy Award for Best Sound", year: 2022, won: false),
+                                         .init(name: "Academy Award for Best Sound", year: 2022, won: true), .init(name: "BAFTA", year: 2022, won: false)])
+        XCTAssertEqual(a.map(\.name), ["Academy Award for Best Sound", "X Prize", "BAFTA"])
     }
 }

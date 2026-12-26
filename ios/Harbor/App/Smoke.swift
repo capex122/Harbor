@@ -8,6 +8,8 @@ import SwiftUI
 enum Smoke {
     private static let env = ProcessInfo.processInfo.environment
     static var isRequested: Bool { env["HARBOR_SMOKE"] != nil }
+    /// The book that scripts/photos.sh opens to photograph the reader while it reads aloud.
+    static let demoBook: URL? = env["HARBOR_OPEN"] == "reader" ? Files.list("Books", extensions: ["epub"]).first : nil
     private static let player = PlayerController.shared
     private static var results: [[String: Any]] = []
 
@@ -124,6 +126,21 @@ enum Smoke {
             }
             await shot("player-seeked")
             return ["firstPicture": first, "cpuPaused": idle, "cpuPlaying": await cpu(3)]
+        }
+        await run("track list stays open while choosing") {
+            player.play(request(base, "h264.mkv", id: "panel"))
+            try await started()
+            PlayerView.openTracks?()
+            // Longer than the four seconds after which the controls hide.
+            try? await Task.sleep(for: .seconds(6))
+            try check(PlayerView.isPanelOpen, "the list closed by itself")
+            player.selectSubtitle(nil)
+            if let other = player.audioTracks.first(where: { $0.id != player.activeAudio }) { player.selectAudio(other) }
+            let t = time
+            try await wait("time advances") { time > t + 5 }
+            try check(PlayerView.isPanelOpen, "the list closed after a choice")
+            await shot("player-tracks")
+            return [:]
         }
         await run("resume where it stopped") {
             guard let at = Library.shared.resumePosition("smoke-mkv", videoId: "smoke-mkv") else { throw Failed(message: "no position was saved") }

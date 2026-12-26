@@ -16,6 +16,7 @@ struct HarborApp: App {
                     #endif
                     await AddonStore.shared.start()
                     try? await StremioAccount.shared.sync()
+                    await HarborSync.shared.sync()
                     await ResponseCache.shared.trim()
                 }
         }
@@ -24,8 +25,10 @@ struct HarborApp: App {
             case .background:
                 PlayerController.shared.saveProgress(final: true)
                 Library.shared.flush()
+                HarborSync.shared.flush()
+                SourceEngine.shared.close()
             case .active:
-                Task { try? await StremioAccount.shared.sync() }
+                Task { try? await StremioAccount.shared.sync(); await HarborSync.shared.sync() }
             default: break
             }
         }

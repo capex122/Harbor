@@ -13,5 +13,9 @@ for try in 1 2 3; do
 done
 file=build/SourcePackages/checkouts/AetherEngine/Sources/AetherEngine/Diagnostics/PerFrameBenchmark.swift
 test -f "$file"
-chmod u+w "$file"
-echo "// Left out by Harbor, see ios/scripts/prepare-engine.sh" > "$file"
+note="// Left out by Harbor, see ios/scripts/prepare-engine.sh"
+# A cached build stays valid only if the file is not written again.
+if [ "$(cat "$file")" != "$note" ]; then
+  chmod u+w "$file"
+  echo "$note" > "$file"
+fi

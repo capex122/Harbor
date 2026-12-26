@@ -46,6 +46,17 @@ final class StremioAccount {
         try await sync(force: true)
     }
 
+    /// A session the user already has through the Harbor account. Stremio is asked whether it is still good.
+    func adopt(session key: String) async throws {
+        guard let user = try await Self.call("getUser", ["authKey": key]) as? [String: Any], user["_id"] is String else { throw URLError(.cannotParseResponse) }
+        guard !isSignedIn else { return }
+        authKey = key
+        Keychain.set(key, "stremio.authKey")
+        email = user["email"] as? String ?? "Signed in"
+        UserDefaults.standard.set(email, forKey: "stremio.email")
+        try await sync(force: true)
+    }
+
     func signOut() {
         if let key = authKey { Task { _ = try? await Self.call("logout", ["authKey": key]) } }
         authKey = nil

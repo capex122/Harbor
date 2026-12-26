@@ -9,6 +9,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            HarborAccountSection()
             Section("Stremio account") {
                 if account.isSignedIn {
                     LabeledContent("Signed in", value: account.email ?? "")
@@ -49,6 +50,7 @@ struct SettingsView: View {
             } header: { Text("Streaming server") } footer: {
                 Text("Optional. The address of a Stremio-compatible server on your network. It is needed only for torrent sources, because this app does not download torrents itself.")
             }
+            KeysSection()
             Section("App") {
                 Toggle("Pure black background", isOn: $s.trueBlack)
                 Button(cleared ? "Cache cleared" : "Clear cache") {
@@ -64,6 +66,91 @@ struct SettingsView: View {
         .sheet(isPresented: $signingIn) { SignInView() }
     }
     private var languages: some View { ForEach(Lang.common.sorted { Lang.name($0) < Lang.name($1) }, id: \.self) { Text(Lang.name($0)).tag($0) } }
+}
+
+private struct HarborAccountSection: View {
+    @State private var account = HarborAccount.shared
+    @State private var sync = HarborSync.shared
+    @State private var signingIn = false
+    var body: some View {
+        Section {
+            if account.isSignedIn {
+                LabeledContent("Signed in", value: account.username ?? "")
+                if sync.profiles.count > 1 {
+                    Picker("Profile", selection: .init(get: { sync.profile }, set: { p in if let p { Task { await sync.choose(p) } } })) {
+                        ForEach(sync.profiles) { Text($0.name).tag(HarborSync.Profile?.some($0)) }
+                    }
+                    .disabled(sync.isSyncing)
+                }
+                Button(sync.isSyncing ? "Syncing" : "Sync now") { Task { await sync.sync(force: true) } }.disabled(sync.isSyncing)
+                if let e = sync.error { Text(e).font(.footnote).foregroundStyle(Theme.accent) }
+                else if let t = sync.lastSync { Text("Last synced \(t.formatted(.relative(presentation: .named)))").font(.footnote).foregroundStyle(Theme.muted) }
+                ForEach(sync.missing, id: \.self) { Text($0).font(.footnote).foregroundStyle(Theme.muted) }
+                Button("Sign out", role: .destructive) { account.signOut() }
+            } else {
+                Button("Sign in") { signingIn = true }
+            }
+        } header: { Text("Harbor account") } footer: {
+            if !account.isSignedIn {
+                Text("Syncs with Harbor on your computer: watchlist, watching progress and watched marks, manga and book progress, favorites and sources, and your rating keys.")
+            }
+        }
+        .sheet(isPresented: $signingIn) { HarborSignInView() }
+    }
+}
+
+private struct HarborSignInView: View {
+    @State private var name = ""
+    @State private var password = ""
+    @State private var error: String?
+    @State private var busy = false
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("User name", text: $name).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Password", text: $password).textContentType(.password)
+                if let error { Text(error).foregroundStyle(Theme.accent) }
+                Section { } footer: { Text("Use the account you have in Harbor on your computer. Your password goes only to harborcommunity.site and is not kept on the phone.") }
+            }
+            .navigationTitle("Harbor").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? "Signing in" : "Sign in") {
+                        busy = true
+                        error = nil
+                        Task {
+                            do {
+                                try await HarborAccount.shared.signIn(username: name.trimmingCharacters(in: .whitespaces), password: password)
+                                dismiss()
+                                await HarborSync.shared.sync(force: true)
+                            } catch { self.error = error.localizedDescription }
+                            busy = false
+                        }
+                    }
+                    .disabled(busy || name.isEmpty || password.isEmpty)
+                }
+            }
+        }
+    }
+}
+
+/// Optional keys for more scores, photos and money figures on title pages.
+private struct KeysSection: View {
+    @State private var sync = HarborSync.shared
+    @State private var keys: [ServiceKey: String] = [:]
+    var body: some View {
+        Section {
+            ForEach(ServiceKey.allCases) { k in
+                SecureField("\(k.title) key", text: .init(get: { keys[k] ?? "" }, set: { keys[k] = $0; k.value = $0 }))
+                    .textContentType(.none).textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+        } header: { Text("More ratings") } footer: {
+            Text("Optional. With your own free keys, title pages also show Rotten Tomatoes, Metacritic and other scores, cast photos for films, budgets and where a title streams.")
+        }
+        .task(id: sync.lastSync) { for k in ServiceKey.allCases { keys[k] = k.value } }
+    }
 }
 
 private struct SignInView: View {
@@ -110,6 +197,8 @@ private struct LicensesView: View {
             item("AetherEngine", "Video engine. LGPL 3.0 with an App Store exception.", "https://github.com/superuser404notfound/AetherEngine")
             item("FFmpeg", "Media container support, used through AetherEngine. LGPL.", "https://ffmpeg.org")
             item("Stremio addon protocol", "Catalogs, information and sources.", "https://github.com/Stremio/stremio-addon-sdk")
+            item("Harbor community, TheTVDB, IMDb and Wikidata", "Ratings, cast, facts and awards on title pages.", "https://harborcommunity.site")
+            item("TMDB", "This product uses the TMDB API but is not endorsed or certified by TMDB. Used only with your own key.", "https://www.themoviedb.org")
             item("Project Gutenberg and Gutendex", "Public domain books.", "https://gutendex.com")
             item("Deezer", "Music charts and 30-second previews.", "https://www.deezer.com")
         }

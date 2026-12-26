@@ -71,6 +71,7 @@ final class Library {
         e.saved.toggle()
         put(e)
         StremioAccount.shared.push(e)
+        HarborSync.shared.saved(e)
     }
 
     private func entry(_ m: Meta) -> LibraryEntry {
@@ -106,19 +107,24 @@ final class Library {
             e.watched.remove(video.id)
         }
         put(e)
-        if final { StremioAccount.shared.push(e, played: video, progress: p) }
+        if final {
+            StremioAccount.shared.push(e, played: video, progress: p)
+            HarborSync.shared.played(e, video, p)
+        }
     }
 
     func setWatched(_ meta: Meta, _ video: Video, _ on: Bool) {
         var e = entry(meta)
         if on { e.watched.insert(video.id) } else { e.watched.remove(video.id); e.progress[video.id] = nil }
         put(e)
+        HarborSync.shared.watched(e, video, on)
     }
 
     func removeFromContinue(_ id: String) {
         guard var e = entries[id] else { return }
         e.lastWatched = nil
         put(e)
+        HarborSync.shared.stillWatching(e)
     }
 
     /// Takes over what the account knows when it is newer than what this phone knows.
@@ -139,6 +145,46 @@ final class Library {
         scheduleSave()
     }
 
+    /// Takes over the watch state of the Harbor account. `except` names records changed here and not yet sent.
+    func adopt(_ d: WatchDoc, except: Set<String> = []) {
+        func update(_ id: String, _ base: LibraryEntry? = nil, _ change: (inout LibraryEntry) -> Void) {
+            guard var e = entries[id] ?? base else { return }
+            e.poster = e.poster ?? base?.poster
+            e.background = e.background ?? base?.background
+            change(&e)
+            entries[id] = e
+        }
+        for r in d.saved where !except.contains("list/" + r.id) {
+            update(r.id, r) { e in if !e.saved { e.saved = true; e.modified = max(e.modified, r.modified) } }
+        }
+        for id in d.unsaved where !except.contains("list/" + id) { update(id) { $0.saved = false } }
+        for r in d.watching where !except.contains("watching/" + r.id) {
+            update(r.id, r) { e in
+                e.progress.merge(r.progress) { $0.at > $1.at ? $0 : $1 }
+                guard let t = r.lastWatched, t >= e.lastWatched ?? .distantPast else { return }
+                e.lastWatched = t
+                e.videoId = r.videoId
+                e.season = r.season
+                e.episode = r.episode
+                if let v = r.videoId { e.watched.remove(v) }
+            }
+        }
+        for id in d.stopped where !except.contains("watching/" + id) { update(id) { $0.lastWatched = nil } }
+        for p in d.places {
+            update(p.id) { e in
+                let v = WatchDoc.videoId(p.id, p.season, p.episode)
+                if p.progress.at > e.progress[v]?.at ?? .distantPast { e.progress[v] = p.progress }
+            }
+        }
+        for m in d.marks where !except.contains("overrides/\(m.id)|\(m.season ?? 0)|\(m.episode ?? 0)") && !except.contains("movies/" + m.id) {
+            update(m.id) { e in
+                let v = WatchDoc.videoId(m.id, m.season, m.episode)
+                if m.on { e.watched.insert(v) } else { e.watched.remove(v) }
+            }
+        }
+        scheduleSave()
+    }
+
     private func put(_ e: LibraryEntry) {
         var e = e
         e.modified = Date()
@@ -152,6 +198,14 @@ final class Library {
             try? await Task.sleep(for: .seconds(3))
             self?.flush()
         }
+    }
+
+    /// Puts the data of one profile away and brings back that of another.
+    func swap(from old: String, to new: String) {
+        flush()
+        Files.save(entries, old + "-" + file)
+        entries = Files.load([String: LibraryEntry].self, new + "-" + file) ?? [:]
+        flush()
     }
 
     func flush() {

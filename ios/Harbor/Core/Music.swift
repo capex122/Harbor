@@ -143,6 +143,7 @@ final class MusicPlayer {
 
     private func startCurrent() {
         guard let t = current else { return }
+        Narrator.shared.stop()
         setUpOnce()
         error = nil
         let item = AVPlayerItem(url: t.url)
@@ -190,7 +191,10 @@ final class MusicPlayer {
         if commandsReady { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
     }
     /// The video engine publishes its own Now Playing card, so music lets go of it completely.
-    func pauseForVideo() { if current != nil { stop() } }
+    func pauseForVideo() {
+        if current != nil { stop() }
+        Narrator.shared.stop()
+    }
 
     private func setUpOnce() {
         guard !commandsReady else { return }

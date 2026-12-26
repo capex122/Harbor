@@ -7,6 +7,15 @@ struct PlayerView: View {
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
     @State private var flash: String?
+    @State private var panel: Panel?
+    /// The system's AirPlay list is attached to its button, so the button must stay while the list is open.
+    @State private var choosingRoute = false
+    enum Panel { case tracks, speed }
+    #if DEBUG
+    /// For Smoke, which has no finger to tap with.
+    static var openTracks: (() -> Void)?
+    static var isPanelOpen = false
+    #endif
 
     var body: some View {
         ZStack {
@@ -31,8 +40,9 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
             }
             if let failure = player.failure { failureView(failure) }
+            else if let panel { PanelView(player: player, panel: panel, close: closePanel).transition(.opacity) }
             else if showControls { controls.transition(.opacity) }
-            if let engine = player.engine, player.failure == nil {
+            if let engine = player.engine, player.failure == nil, panel == nil {
                 SkipButton(player: player, clock: engine.clock)
             }
         }
@@ -43,6 +53,10 @@ struct PlayerView: View {
         .onAppear { Orientation.lock(.landscape); scheduleHide() }
         .onDisappear { Orientation.lock(nil); hideTask?.cancel() }
         .onChange(of: player.isPlaying) { scheduleHide() }
+        #if DEBUG
+        .onAppear { Self.openTracks = { open(.tracks) } }
+        .onChange(of: panel) { Self.isPanelOpen = panel != nil }
+        #endif
         .accessibilityAction(.escape) { player.close() }
     }
 
@@ -67,12 +81,22 @@ struct PlayerView: View {
 
     private func scheduleHide() {
         hideTask?.cancel()
-        guard showControls, player.isPlaying else { return }
+        guard showControls, player.isPlaying, panel == nil, !choosingRoute else { return }
         hideTask = Task {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { showControls = false }
         }
+    }
+
+    private func open(_ p: Panel) {
+        hideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) { panel = p }
+    }
+
+    private func closePanel() {
+        withAnimation(.easeOut(duration: 0.18)) { panel = nil }
+        scheduleHide()
     }
 
     // MARK: Controls
@@ -125,58 +149,12 @@ struct PlayerView: View {
             if player.pipPossible {
                 icon("pip.enter", "Picture in Picture") { player.pip?.start() }
             }
-            RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+            RoutePicker { choosingRoute = $0; scheduleHide() }.frame(width: 44, height: 44).accessibilityLabel("AirPlay")
             icon(player.fills ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                  player.fills ? "Fit picture" : "Fill screen") { player.fills.toggle() }
-            trackMenu
-            if player.request?.isLive != true { moreMenu }
+            icon("captions.bubble", "Audio and subtitles") { open(.tracks) }
+            if player.request?.isLive != true { icon("speedometer", "Speed") { open(.speed) } }
         }
-    }
-
-    private var trackMenu: some View {
-        Menu {
-            Menu("Subtitles") {
-                Button { player.selectSubtitle(nil) } label: { check("Off", player.activeSubtitle == nil) }
-                ForEach(player.subtitleTracks) { t in
-                    Button { player.selectSubtitle(t) } label: { check(Self.label(t), player.activeSubtitle == t.id) }
-                }
-            }
-            Menu("Audio") {
-                ForEach(player.audioTracks) { t in
-                    Button { player.selectAudio(t) } label: { check(Self.label(t), player.activeAudio == t.id) }
-                }
-            }
-        } label: {
-            Image(systemName: "captions.bubble").font(.system(size: 19, weight: .semibold)).frame(width: 44, height: 44)
-        }
-        .accessibilityLabel("Audio and subtitles")
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            Menu("Speed") {
-                ForEach([0.75, 1, 1.25, 1.5, 2] as [Float], id: \.self) { r in
-                    Button { player.setRate(r) } label: { check("\(r.formatted())×", player.rate == r) }
-                }
-            }
-            if let source = player.request?.sourceName { Section(source) {} }
-        } label: {
-            Image(systemName: "ellipsis.circle").font(.system(size: 19, weight: .semibold)).frame(width: 44, height: 44)
-        }
-        .accessibilityLabel("More")
-    }
-
-    @ViewBuilder private func check(_ text: String, _ on: Bool) -> some View {
-        if on { Label(text, systemImage: "checkmark") } else { Text(text) }
-    }
-
-    static func label(_ t: TrackInfo) -> String {
-        let lang = t.language.map { Lang.name($0) }
-        var parts = [t.name.isEmpty ? (lang ?? "Track") : t.name]
-        if let lang, !t.name.localizedCaseInsensitiveContains(lang) { parts.insert(lang, at: 0) }
-        if t.channels > 2 { parts.append(t.channels == 6 ? "5.1" : t.channels == 8 ? "7.1" : "\(t.channels) ch") }
-        if t.isForced { parts.append("Forced") }
-        return parts.joined(separator: " · ")
     }
 
     private var liveBar: some View {
@@ -199,6 +177,89 @@ struct PlayerView: View {
         }
         .tint(Theme.accent)
         .padding(30)
+    }
+}
+
+/// Audio, subtitles and speed. It stays until the user closes it; a system menu would vanish together with
+/// the controls it hangs on.
+private struct PanelView: View {
+    let player: PlayerController
+    let panel: PlayerView.Panel
+    let close: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Color.black.opacity(0.45).contentShape(.rect).onTapGesture(perform: close)
+                .accessibilityLabel("Close").accessibilityAddTraits(.isButton)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(panel == .tracks ? "Audio and subtitles" : "Speed").font(.headline)
+                    Spacer()
+                    Button("Done", action: close).font(.subheadline.bold()).frame(minHeight: 44).tint(Theme.accent)
+                }
+                .padding(.horizontal, 18)
+                HStack(alignment: .top, spacing: 0) {
+                    switch panel {
+                    case .tracks:
+                        column("Subtitles") {
+                            row("Off", player.activeSubtitle == nil) { player.selectSubtitle(nil) }
+                            ForEach(player.subtitleTracks) { t in
+                                row(Self.label(t), player.activeSubtitle == t.id) { player.selectSubtitle(t) }
+                            }
+                        }
+                        column("Audio") {
+                            ForEach(player.audioTracks) { t in
+                                row(Self.label(t), player.activeAudio == t.id) { player.selectAudio(t) }
+                            }
+                            if player.audioTracks.isEmpty { Text("No other tracks").font(.subheadline).foregroundStyle(Theme.muted) }
+                        }
+                    case .speed:
+                        column(player.request?.sourceName ?? "") {
+                            ForEach([0.75, 1, 1.25, 1.5, 2] as [Float], id: \.self) { r in
+                                row("\(r.formatted())×", player.rate == r) { player.setRate(r) }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: panel == .tracks ? 520 : 280, maxHeight: 460)
+            .background(Theme.surface, in: .rect(cornerRadius: 18))
+            .safeAreaPadding()
+            .padding(12)
+        }
+        .accessibilityAction(.escape, close)
+    }
+
+    private func column(_ title: String, @ViewBuilder _ rows: () -> some View) -> some View {
+        let rows = rows()
+        return VStack(alignment: .leading, spacing: 2) {
+            if !title.isEmpty { Text(title).font(.caption.bold()).foregroundStyle(Theme.muted).lineLimit(1) }
+            ScrollView { VStack(alignment: .leading, spacing: 0) { rows }.frame(maxWidth: .infinity, alignment: .leading) }
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func row(_ text: String, _ on: Bool, _ pick: @escaping () -> Void) -> some View {
+        Button(action: pick) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(Theme.accent).opacity(on ? 1 : 0)
+                Text(text).font(.subheadline).multilineTextAlignment(.leading).foregroundStyle(on ? Theme.ink : Theme.ink.opacity(0.8))
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    static func label(_ t: TrackInfo) -> String {
+        let lang = t.language.map { Lang.name($0) }
+        var parts = [t.name.isEmpty ? (lang ?? "Track") : t.name]
+        if let lang, !t.name.localizedCaseInsensitiveContains(lang) { parts.insert(lang, at: 0) }
+        if t.channels > 2 { parts.append(t.channels == 6 ? "5.1" : t.channels == 8 ? "7.1" : "\(t.channels) ch") }
+        if t.isForced { parts.append("Forced") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -361,12 +422,21 @@ private struct SubtitleOverlay: View {
 }
 
 private struct RoutePicker: UIViewRepresentable {
+    var presenting: (Bool) -> Void
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var presenting: (Bool) -> Void
+        init(_ p: @escaping (Bool) -> Void) { presenting = p }
+        func routePickerViewWillBeginPresentingRoutes(_ v: AVRoutePickerView) { presenting(true) }
+        func routePickerViewDidEndPresentingRoutes(_ v: AVRoutePickerView) { presenting(false) }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(presenting) }
     func makeUIView(context: Context) -> AVRoutePickerView {
         let v = AVRoutePickerView()
         v.tintColor = .white
         v.activeTintColor = UIColor(Theme.accent)
         v.prioritizesVideoDevices = true
+        v.delegate = context.coordinator
         return v
     }
-    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ v: AVRoutePickerView, context: Context) { context.coordinator.presenting = presenting }
 }

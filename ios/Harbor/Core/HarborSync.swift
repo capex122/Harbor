@@ -1,0 +1,650 @@
+import Foundation
+import Observation
+import UIKit
+
+/// Keeps this phone and the desktop app in step through the user's Harbor account.
+///
+/// The account holds one document for each kind of data, and the desktop writes many records into them that this app
+/// has no use for. So this app never writes a document of its own making: it changes single records in the server's
+/// copy, and sends that with the revision it changed. If someone else was faster, the change is made again on the
+/// newer copy.
+@MainActor @Observable
+final class HarborSync {
+    static let shared = HarborSync()
+
+    enum Section: String, Codable, CaseIterable { case watchstate, manga, mangafav, ebooks, ebookreader, ebookextensions }
+    struct Profile: Codable, Hashable, Identifiable { var id: String; var name: String; var isPrimary: Bool; var isLinked: Bool }
+    struct Edit: Codable { var section: Section; var key: String; var value: Data?; var at: Double }
+    private struct State: Codable {
+        var profiles: [Profile] = []
+        var profile: String?
+        var rev = 0
+        var revs: [String: Int] = [:]
+        var edits: [Edit] = []
+    }
+
+    private var state: State
+    private(set) var isSyncing = false
+    private(set) var lastSync: Date?
+    private(set) var error: String?
+    /// Sources of the account that could not be brought to this phone.
+    private(set) var missing: [String] = []
+    var profiles: [Profile] { state.profiles }
+    var profile: Profile? { state.profiles.first { $0.id == state.profile } }
+    var waiting: Int { state.edits.count }
+
+    @ObservationIgnored private var docs: [String: [String: Any]] = [:]
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var restoring: Task<Void, Never>?
+    @ObservationIgnored private var restored: Set<String> = []
+    @ObservationIgnored private var triedStremio = false
+    private static let file = "harbor-sync.json"
+
+    init() { state = Files.load(State.self, Self.file) ?? State() }
+    private func save() { Files.save(state, Self.file) }
+
+    // MARK: Changes on this phone
+
+    func put(_ s: Section, _ key: String, _ value: [String: Any]?) {
+        // Without an account there is nobody to send it to; an account that is added later starts from its own data.
+        guard HarborAccount.shared.isSignedIn, state.profile == nil || sections.contains(s) else { return }
+        let data = value.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+        if value != nil, data == nil { return }
+        state.edits.removeAll { $0.section == s && $0.key == key }
+        state.edits.append(Edit(section: s, key: key, value: data, at: Date().timeIntervalSince1970 * 1000))
+        save()
+        guard timer == nil else { return }
+        // Several changes travel together, so the radio wakes up once.
+        timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            self?.timer = nil
+            await self?.sync(force: true)
+        }
+    }
+
+    func edited(_ s: Section, _ key: String) {
+        switch s {
+        case .manga:
+            let shelf = MangaShelf.shared
+            guard var p = shelf.progress[key].map(Self.object) else { return }
+            p["cover"] = Self.portableImage(p["cover"])
+            put(.manga, key, ["p": p, "r": Array(shelf.read[key] ?? []).sorted()])
+        case .mangafav:
+            guard var f = MangaShelf.shared.favorites[String(key.dropFirst(2))].map(Self.object) else { return put(s, key, nil) }
+            f["cover"] = Self.portableImage(f["cover"])
+            put(s, key, ["f": f])
+        case .ebooks:
+            let id = String(key.dropFirst(2))
+            guard Self.isShareable(book: id), let parts = Book.parts(id) else { return }
+            guard let b = BookShelf.shared.saved[id] else { return put(s, key, nil) }
+            var o: [String: Any] = ["id": id, "source": "source", "providerId": parts.provider, "sourceItemId": parts.item, "title": b.title,
+                                    "authors": b.author.isEmpty ? [] : b.author.components(separatedBy: ", "), "description": "", "genres": [String]()]
+            o["cover"] = Self.portableImage(b.cover?.absoluteString)
+            put(s, key, o)
+        case .ebookreader:
+            guard Self.isShareable(book: key), let p = BookShelf.shared.places[key], Self.isPublic(p.chapterId) else { return }
+            var resume = Self.object(p)
+            let line = resume.removeValue(forKey: "line")
+            put(s, key, ["resume": resume, "line": line ?? 0])
+        case .watchstate, .ebookextensions: break
+        }
+    }
+
+    func saved(_ e: LibraryEntry) {
+        guard Self.isRecordId(e.id) else { return }
+        var o: [String: Any] = ["id": e.id, "name": e.name, "type": e.type, "addedAt": Self.now]
+        o["poster"] = Self.portableImage(e.poster)
+        if e.id.hasPrefix("tt") { o["imdbId"] = e.id }
+        put(.watchstate, "list/" + e.id, e.saved ? o : nil)
+    }
+    func played(_ e: LibraryEntry, _ v: Video, _ p: Progress) {
+        guard Self.isRecordId(e.id) else { return }
+        let place = Self.placeKey(e.id, v)
+        if p.isFinished {
+            put(.watchstate, "positions/" + place, nil)
+            watched(e, v, true)
+        } else {
+            put(.watchstate, "positions/" + place, ["ms": (p.position * 1000).rounded(), "t": Self.now, "pct": p.fraction])
+        }
+        stillWatching(e)
+    }
+    /// The row the desktop shows under Continue Watching.
+    func stillWatching(_ e: LibraryEntry) {
+        guard Self.isRecordId(e.id) else { return }
+        guard e.belongsInContinue || (e.current.map { !$0.isFinished } ?? false), e.lastWatched != nil else { return put(.watchstate, "watching/" + e.id, nil) }
+        var o: [String: Any] = ["id": e.id, "name": e.name, "type": e.type, "source": "local", "t": (e.lastWatched ?? Date()).timeIntervalSince1970 * 1000,
+                                "positionMs": ((e.current?.position ?? 0) * 1000).rounded(), "durationMs": ((e.current?.duration ?? 0) * 1000).rounded()]
+        o["poster"] = Self.portableImage(e.poster)
+        o["background"] = Self.portableImage(e.background)
+        if let s = e.season { o["season"] = s }
+        if let n = e.episode { o["episode"] = n }
+        if let v = e.videoId, Self.isRecordId(v) { o["videoId"] = v }
+        put(.watchstate, "watching/" + e.id, o)
+    }
+    func watched(_ e: LibraryEntry, _ v: Video, _ on: Bool) {
+        guard Self.isRecordId(e.id) else { return }
+        if let s = v.season, let n = v.episode { put(.watchstate, "overrides/\(e.id)|\(s)|\(n)", ["watched": on, "at": Self.now]) }
+        else if e.type == "movie" { put(.watchstate, "movies/" + e.id, on ? ["value": e.id] : nil) }
+    }
+
+    func source(_ r: SourceRecord, removed: Bool = false) {
+        let prefix = r.media == .manga ? "sources/" : "", section: Section = r.media == .manga ? .manga : .ebookextensions
+        switch r.kind {
+        case .html:
+            guard let entry = Self.entry(r) else { return }
+            put(section, prefix + r.id, removed ? nil : entry)
+        case .plugin, .mangayomi:
+            guard let entry = Self.entry(r), let repo = r.repo else { return }
+            put(section, "\(prefix)\(r.kind.rawValue):\(r.id)", removed ? nil : entry)
+            if !removed { put(section, "\(prefix)repo:\(repo)", ["kind": "repo"]) }
+        }
+    }
+    static func entry(_ r: SourceRecord) -> [String: Any]? {
+        if r.kind == .html {
+            guard let config = r.config.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) as? [String: Any],
+                  portableURL(r.baseUrl), (config["headers"] as? [String: Any] ?? [:]).isEmpty,
+                  (config["chapters"] as? [String: Any])?["listUrl"] == nil else { return nil }
+            return ["kind": "html", "config": config]
+        }
+        guard portableURL(r.repo), let hash = r.hash, r.id.range(of: "^[\\w.-]{1,180}$", options: .regularExpression) != nil else { return nil }
+        var o: [String: Any] = ["kind": r.kind.rawValue, "repo": r.repo ?? "", "hash": hash, "enabled": r.isOn]
+        if r.media == .manga { o["hasTags"] = r.hasTags == true }
+        return o
+    }
+
+    // MARK: Exchange
+
+    func choose(_ p: Profile) async {
+        guard p.id != state.profile, !isSyncing else { return }
+        await sync(force: true)
+        claim(p.id)
+        state.profile = p.id
+        state.rev = 0
+        state.revs = [:]
+        state.edits = []
+        docs = [:]
+        triedStremio = false
+        save()
+        await sync(force: true)
+    }
+
+    func reset() {
+        timer?.cancel()
+        timer = nil
+        restoring?.cancel()
+        for k in state.revs.keys { try? FileManager.default.removeItem(at: Self.docFile(k)) }
+        state = State()
+        docs = [:]
+        restored = []
+        missing = []
+        error = nil
+        lastSync = nil
+        triedStremio = false
+        save()
+    }
+
+    /// Without `force`, at most every five minutes. There is no polling in the background.
+    func sync(force: Bool = false) async {
+        guard HarborAccount.shared.isSignedIn, !isSyncing else { return }
+        if !force, let lastSync, Date().timeIntervalSince(lastSync) < 300 { return }
+        isSyncing = true
+        error = nil
+        timer?.cancel()
+        timer = nil
+        defer { isSyncing = false; save() }
+        do {
+            try await pull()
+            try await push()
+            lastSync = Date()
+            await restoreStremio()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    /// Sends what is waiting while iOS still lets the app run.
+    func flush() {
+        guard HarborAccount.shared.isSignedIn, !state.edits.isEmpty else { return }
+        var id = UIBackgroundTaskIdentifier.invalid
+        id = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(id) }
+        Task {
+            await sync(force: true)
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+
+    private var isPrimary: Bool { profile?.isPrimary == true }
+    /// Only the first profile carries what the desktop keeps once for the whole device.
+    private var sections: [Section] { Section.allCases.filter { isPrimary || ($0 != .ebooks && $0 != .ebookextensions) } }
+    private func key(_ s: Section) -> String { "\(state.profile ?? ""):\(s.rawValue)" }
+
+    private func pull() async throws {
+        let o = try await HarborAccount.shared.call("GET", "/sync/v1/state" + (state.rev > 0 ? "?since=\(state.rev)" : ""))
+        // A page of a hotel network also answers 200; only a list of documents is an answer.
+        guard let list = o["docs"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
+        var fresh: [String: (rev: Int, value: Any?)] = [:]
+        var isNew = false
+        for d in list { if let k = d["key"] as? String, let r = d["rev"] as? Int { fresh[k] = (r, d["value"]) } }
+
+        if let roster = (fresh["account:profiles"]?.value as? [String: Any])?["profiles"] as? [[String: Any]] {
+            state.profiles = Self.roster(roster)
+            if profile == nil {
+                state.profile = (state.profiles.first(where: \.isPrimary) ?? state.profiles.first)?.id
+                state.edits = []
+                if let id = state.profile { isNew = claim(id) }
+            }
+        }
+        guard state.profile != nil else { throw HarborAccount.Refused(status: 0, code: "", message: "This account has no profiles yet. Open Harbor on your computer once and sign in there.") }
+
+        for s in sections {
+            guard let f = fresh[key(s)], state.revs[key(s)] != f.rev, let value = f.value as? [String: Any] else { continue }
+            take(s, value, f.rev)
+        }
+        let owner = profile?.isLinked == true ? state.profiles.first(where: \.isPrimary)?.id : state.profile
+        for id in [owner, state.profile] {
+            guard let id, let fields = (fresh["\(id):prefs.shared"]?.value as? [String: Any])?["fields"] as? [String: Any] else { continue }
+            for k in ServiceKey.allCases where k.value.isEmpty { if let v = fields[k.rawValue] as? String, !v.isEmpty { k.value = v } }
+        }
+        state.rev = o["rev"] as? Int ?? state.rev
+        if isNew { offerLocal() }
+    }
+
+    private static let slot = "harbor.sync.slot"
+    /// Makes the data on this phone that of the given profile. True if it belonged to nobody yet.
+    @discardableResult private func claim(_ id: String) -> Bool {
+        let was = UserDefaults.standard.string(forKey: Self.slot)
+        UserDefaults.standard.set(id, forKey: Self.slot)
+        guard let was else { return true }
+        if was != id {
+            Library.shared.swap(from: was, to: id)
+            MangaShelf.shared.swap(from: was, to: id)
+            BookShelf.shared.swap(from: was, to: id)
+        }
+        return false
+    }
+    /// What was collected on this phone before the user signed in. The account's own records are never replaced.
+    private func offerLocal() {
+        let manga = Self.items(document(.manga) ?? [:]), loved = Self.items(document(.mangafav) ?? [:]), books = Self.items(document(.ebooks) ?? [:])
+        for id in Set(MangaShelf.shared.progress.keys) where manga[id] == nil { edited(.manga, id) }
+        for id in MangaShelf.shared.favorites.keys where loved["f:" + id] == nil { edited(.mangafav, "f:" + id) }
+        for id in BookShelf.shared.saved.keys where books["0:" + id] == nil { edited(.ebooks, "0:" + id) }
+        for id in BookShelf.shared.places.keys { edited(.ebookreader, id) }
+        for r in SourceStore.shared.records { source(r) }
+        // A Stremio account carries these to the desktop already.
+        guard !StremioAccount.shared.isSignedIn, let watch = document(.watchstate) else { return }
+        func has(_ kind: String, _ id: String) -> Bool { ((Self.items(watch)[kind] as? [String: Any])?["rows"] as? [String: Any])?[id] != nil }
+        for e in Library.shared.entries.values {
+            if e.saved, !has("list", e.id) { saved(e) }
+            if e.belongsInContinue, !has("watching", e.id) { stillWatching(e) }
+        }
+    }
+
+    private func push() async throws {
+        for _ in 0..<3 {
+            var writes: [[String: Any]] = []
+            var sent: [Section: Double] = [:]
+            for s in sections {
+                let mine = state.edits.filter { $0.section == s }
+                guard !mine.isEmpty else { continue }
+                let old = document(s)
+                guard let next = Self.apply(mine, to: old, s) else {
+                    // The desktop has to set this document up first; the changes wait.
+                    continue
+                }
+                if let old, NSDictionary(dictionary: old).isEqual(to: next) {
+                    state.edits.removeAll { $0.section == s }
+                    continue
+                }
+                sent[s] = mine.map(\.at).max()
+                writes.append(["key": key(s), "baseRev": state.revs[key(s)] ?? 0, "value": next])
+            }
+            guard !writes.isEmpty else { return }
+            var refused = false
+            // One document at a time, so one the server does not accept cannot hold up the others.
+            for w in writes {
+                guard let name = w["key"] as? String, let s = sections.first(where: { key($0) == name }), let value = w["value"] as? [String: Any] else { continue }
+                do {
+                    let o = try await HarborAccount.shared.call("POST", "/sync/v1/push", ["writes": [w]])
+                    guard let r = (o["results"] as? [[String: Any]])?.first else { throw URLError(.cannotParseResponse) }
+                    if r["ok"] as? Bool == true, let rev = r["rev"] as? Int {
+                        store(s, value, rev)
+                        // An edit made while the request ran stays.
+                        state.edits.removeAll { $0.section == s && $0.at <= sent[s] ?? 0 }
+                    } else if let c = r["current"] as? [String: Any], let rev = c["rev"] as? Int, let v = c["value"] as? [String: Any] {
+                        take(s, v, rev)
+                        refused = true
+                    }
+                } catch let e as HarborAccount.Refused where e.status == 413 || e.status == 422 {
+                    // The same bytes would be refused forever.
+                    state.edits.removeAll { $0.section == s && $0.at <= sent[s] ?? 0 }
+                    error = "Some changes could not be saved to your Harbor account."
+                }
+            }
+            save()
+            if !refused { return }
+        }
+    }
+
+    // MARK: Documents
+
+    private static func docFile(_ key: String) -> URL { Files.support.appending(path: "sync-\(SourceStore.hash(key).prefix(24)).json") }
+    private func document(_ s: Section) -> [String: Any]? {
+        let k = key(s)
+        if let d = docs[k] { return d }
+        guard state.revs[k] != nil, let d = try? Data(contentsOf: Self.docFile(k)),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        docs[k] = o
+        return o
+    }
+    private func store(_ s: Section, _ value: [String: Any], _ rev: Int) {
+        let k = key(s)
+        docs[k] = value
+        if let d = try? JSONSerialization.data(withJSONObject: value) {
+            try? d.write(to: Self.docFile(k), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+        state.revs[k] = rev
+    }
+    /// Keeps the server's document and shows its records in the app, except those changed here and not yet sent.
+    private func take(_ s: Section, _ value: [String: Any], _ rev: Int) {
+        let old = document(s) ?? [:]
+        store(s, value, rev)
+        let mine = Set(state.edits.filter { $0.section == s }.map(\.key))
+        switch s {
+        case .watchstate: Library.shared.adopt(WatchDoc(value, old: old), except: mine)
+        case .manga:
+            let (progress, read) = Self.manga(value, except: mine)
+            MangaShelf.shared.adopt(progress: progress, read: read)
+            if isPrimary { restore(.manga, value["sources"] as? [String: Any] ?? [:], old["sources"] as? [String: Any] ?? [:]) }
+        case .mangafav:
+            let now = Self.items(value)
+            let list = now.filter { !mine.contains($0.key) }.compactMap { k, v -> MangaFavorite? in
+                guard k.hasPrefix("f:"), var f = Self.decode(MangaFavorite.self, (v as? [String: Any])?["f"]) else { return nil }
+                if let s = MangaID.split(f.id, f.sourceId) { f.id = s.id; f.sourceId = s.source }
+                return f
+            }
+            let gone = Self.removed(value, old).filter { $0.hasPrefix("f:") && !mine.contains($0) }.map { String($0.dropFirst(2)) }
+            MangaShelf.shared.adopt(favorites: list, removed: Set(gone))
+        case .ebooks:
+            let list = Self.items(value).filter { $0.key.hasPrefix("0:") && !mine.contains($0.key) }.compactMap { Self.book($0.value) }
+            let gone = Self.removed(value, old).filter { $0.hasPrefix("0:") && !mine.contains($0) }.map { String($0.dropFirst(2)) }
+            BookShelf.shared.adopt(books: list, removed: Set(gone))
+        case .ebookreader:
+            var places: [String: BookPlace] = [:]
+            for (id, v) in Self.items(value) where !mine.contains(id) {
+                guard let o = v as? [String: Any], var p = Self.decode(BookPlace.self, o["resume"]) else { continue }
+                p.line = o["line"] as? Int
+                places[id] = p
+            }
+            BookShelf.shared.adopt(places: places)
+        case .ebookextensions: restore(.ebook, value, old)
+        }
+    }
+
+    static func items(_ doc: [String: Any]) -> [String: Any] { doc["items"] as? [String: Any] ?? [:] }
+    /// Records that were deleted elsewhere. A partial document only left some out.
+    static func removed(_ new: [String: Any], _ old: [String: Any]) -> Set<String> {
+        new["partial"] as? Bool == true ? [] : Set(items(old).keys).subtracting(items(new).keys)
+    }
+
+    static func manga(_ doc: [String: Any], except: Set<String>) -> ([MangaProgress], [String: Set<String>]) {
+        var progress: [MangaProgress] = [], read: [String: Set<String>] = [:]
+        for (id, v) in items(doc) where !except.contains(id) {
+            guard let o = v as? [String: Any] else { continue }
+            var plain = id, prefix = ""
+            if var p = decode(MangaProgress.self, o["p"]) {
+                if let s = MangaID.split(p.id, p.sourceId) {
+                    prefix = s.source + "::"
+                    p.id = s.id
+                    p.sourceId = s.source
+                    if p.chapterId.hasPrefix(prefix) { p.chapterId.removeFirst(prefix.count) }
+                }
+                plain = p.id
+                progress.append(p)
+            } else if let s = MangaID.split(id, "") { plain = s.id; prefix = s.source + "::" }
+            read[plain, default: []].formUnion((o["r"] as? [String] ?? []).map { !prefix.isEmpty && $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : $0 })
+        }
+        return (progress, read)
+    }
+    static func book(_ v: Any) -> Book? {
+        guard let o = v as? [String: Any], let id = o["id"] as? String, let title = o["title"] as? String else { return nil }
+        return Book(id: id, title: title, author: (o["authors"] as? [String] ?? []).joined(separator: ", "), cover: (o["cover"] as? String).flatMap(URL.init(string:)))
+    }
+
+    /// The server's document with this phone's changes in it; nil if there is no document this app may start.
+    static func apply(_ edits: [Edit], to old: [String: Any]?, _ s: Section) -> [String: Any]? {
+        // The desktop ties the watch document to a Stremio user when it creates it, and refuses one tied to another.
+        if old == nil, s == .watchstate { return nil }
+        var doc = old ?? ["v": 1, "items": [String: Any]()]
+        for e in edits {
+            let value = e.value.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            if s == .watchstate {
+                let cut = e.key.split(separator: "/", maxSplits: 1).map(String.init)
+                guard cut.count == 2 else { continue }
+                var all = items(doc)
+                var group = all[cut[0]] as? [String: Any] ?? ["kind": cut[0]]
+                var rows = group["rows"] as? [String: Any] ?? [:]
+                rows[cut[1]] = merged(rows[cut[1]], value, at: e.at)
+                group["rows"] = rows
+                all[cut[0]] = group
+                doc["items"] = all
+            } else if s == .manga, e.key.hasPrefix("sources/") {
+                var sources = doc["sources"] as? [String: Any] ?? ["v": 1]
+                var all = items(sources)
+                all[String(e.key.dropFirst(8))] = value
+                sources["items"] = all
+                doc["sources"] = sources
+            } else {
+                var all = items(doc)
+                if s == .manga, let value { let (k, v) = mangaRecord(e.key, value, all); all[k] = v }
+                else if s == .ebookreader, var value {
+                    let was = all[e.key] as? [String: Any]
+                    if newest(was?["resume"]) > newest(value["resume"]) { continue }
+                    value["bookmarks"] = was?["bookmarks"] ?? [Any]()
+                    all[e.key] = value
+                } else { all[e.key] = value }
+                doc["items"] = all
+            }
+        }
+        return doc
+    }
+    /// A record the desktop changed after this edit wins; its fields that this app does not know stay.
+    private static func merged(_ was: Any?, _ new: [String: Any]?, at: Double) -> Any? {
+        if let new, new.count == 1, let value = new["value"] { return value }
+        guard let old = was as? [String: Any] else { return new }
+        let stamp = ((old["at"] ?? old["t"] ?? old["addedAt"]) as? NSNumber)?.doubleValue ?? 0
+        if stamp > at { return old }
+        guard let new else { return nil }
+        return old.merging(new) { $1 }
+    }
+    private static func newest(_ v: Any?) -> Double { ((v as? [String: Any])?["updatedAt"] as? NSNumber)?.doubleValue ?? 0 }
+    /// Titles that were opened from the desktop's "All sources" are kept under a longer id there.
+    private static func mangaRecord(_ key: String, _ value: [String: Any], _ all: [String: Any]) -> (String, [String: Any]) {
+        var p = value["p"] as? [String: Any] ?? [:]
+        var read = value["r"] as? [String] ?? []
+        var id = key
+        let prefix = (p["sourceId"] as? String ?? "") + "::"
+        if all[key] == nil, let was = all[prefix + key] as? [String: Any] {
+            id = prefix + key
+            let old = was["p"] as? [String: Any]
+            p["id"] = id
+            p["sourceId"] = old?["sourceId"]
+            if (old?["chapterId"] as? String)?.hasPrefix(prefix) == true || (was["r"] as? [String])?.first?.hasPrefix(prefix) == true {
+                p["chapterId"] = prefix + (p["chapterId"] as? String ?? "")
+                read = read.map { prefix + $0 }
+            }
+        }
+        let was = all[id] as? [String: Any] ?? [:]
+        let known = was["r"] as? [String] ?? []
+        var out = was
+        if newest(was["p"]) <= newest(p) { out["p"] = p }
+        out["r"] = known + read.filter { !Set(known).contains($0) }
+        return (id, out)
+    }
+
+    // MARK: Sources and Stremio
+
+    private func restore(_ media: SourceRecord.Media, _ doc: [String: Any], _ old: [String: Any]) {
+        let all = Self.items(doc), gone = Self.removed(doc, old)
+        let store = SourceStore.shared
+        let mine = Set(state.edits.map(\.key))
+        func recordKey(_ r: SourceRecord) -> String { r.kind == .html ? r.id : "\(r.kind.rawValue):\(r.id)" }
+        for r in store.records where r.media == media && gone.contains(recordKey(r)) { store.remove(r, share: false) }
+        let previous = restoring
+        restoring = Task {
+            await previous?.value
+            var lists: [String: SourceListing] = [:]
+            for (k, v) in all.sorted(by: { $0.key < $1.key }) {
+                guard !Task.isCancelled, let e = v as? [String: Any], let kind = e["kind"] as? String,
+                      !mine.contains(k), !mine.contains("sources/" + k) else { continue }
+                switch kind {
+                case "suwayomi":
+                    if Suwayomi.saved == nil, let b = e["baseUrl"] as? String, Self.portableURL(b) { Suwayomi.save(Suwayomi(base: b)) }
+                case "html":
+                    guard store.record(media, k) == nil, let c = e["config"], let d = try? JSONSerialization.data(withJSONObject: c),
+                          let text = String(data: d, encoding: .utf8) else { continue }
+                    if let r = try? await SourceEngine.shared.call(SourceRecord.self, "site", media, text), r.id == k { store.add(r, share: false) }
+                case "plugin", "mangayomi":
+                    let id = String(k.dropFirst(kind.count + 1))
+                    guard let repo = e["repo"] as? String, let hash = e["hash"] as? String, Self.portableURL(repo) else { continue }
+                    let on = e["enabled"] as? Bool ?? true
+                    if let have = store.record(media, id), have.hash == hash || have.repo != repo {
+                        if have.repo == repo, have.isOn != on { store.setOn(have, on, share: false) }
+                        continue
+                    }
+                    guard restored.insert("\(media.rawValue)|\(k)|\(hash)").inserted else { continue }
+                    do {
+                        if lists[repo] == nil { lists[repo] = try await store.browse(media, repo) }
+                        guard let offer = lists[repo]?.offers.first(where: { $0.id == id }) else { throw SourceEngine.Failure(message: "\(id) is no longer in its repository.") }
+                        try await store.install(media, offer, repo: repo, expected: hash, share: false)
+                        if !on, let r = store.record(media, id) { store.setOn(r, false, share: false) }
+                    } catch { missing.append(error.localizedDescription) }
+                default: break
+                }
+            }
+        }
+    }
+    /// For the tests.
+    func settled() async { await restoring?.value }
+
+    /// The desktop can share its Stremio session with the account, which saves the user a second sign-in.
+    private func restoreStremio() async {
+        guard !triedStremio, !StremioAccount.shared.isSignedIn, let id = state.profile else { return }
+        triedStremio = true
+        guard let o = try? await HarborAccount.shared.call("POST", "/identity/api/stremio/sessions/read", [:]), o["on"] as? Bool != false,
+              let mine = (o["sessions"] as? [[String: Any]])?.first(where: { $0["profile"] as? String == id }),
+              let key = mine["authKey"] as? String else { return }
+        try? await StremioAccount.shared.adopt(session: key)
+    }
+
+    // MARK: Rules of the desktop
+
+    static var now: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
+    static func object<T: Encodable>(_ v: T) -> [String: Any] {
+        (try? JSONEncoder().encode(v)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+    }
+    static func decode<T: Decodable>(_ type: T.Type, _ v: Any?) -> T? {
+        guard let v, JSONSerialization.isValidJSONObject(v), let d = try? JSONSerialization.data(withJSONObject: v) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: d)
+    }
+    static func roster(_ rows: [[String: Any]]) -> [Profile] {
+        rows.compactMap { r in
+            guard let id = r["syncId"] as? String, r["deletedAt"] == nil || r["deletedAt"] is NSNull else { return nil }
+            return Profile(id: id, name: r["name"] as? String ?? "Profile", isPrimary: r["isPrimary"] as? Bool ?? false, isLinked: r["settingsLinked"] as? Bool ?? true)
+        }
+    }
+    static func placeKey(_ id: String, _ v: Video) -> String {
+        guard let s = v.season, let e = v.episode else { return id }
+        return "\(id)|s\(s)e\(e)"
+    }
+    /// An address the account may hold: no home network, no keys (src/lib/layout-sync/portable-image.ts).
+    static func portableImage(_ v: Any?) -> String? {
+        guard let s = v as? String, s.count <= 600, let u = URLComponents(string: s), u.scheme == "https", u.user == nil, u.password == nil, u.query == nil,
+              let h = u.host?.lowercased(), h.range(of: "\\.[a-z]{2,}$", options: .regularExpression) != nil,
+              h.range(of: "\\.(local|lan|home|internal)$|ratingposterdb|top-?posters|openposterdb", options: .regularExpression) == nil else { return nil }
+        return s
+    }
+    static func portableURL(_ s: String?) -> Bool { portableImage(s) != nil && s?.contains("#") == false }
+    static func isRecordId(_ s: String) -> Bool {
+        !s.isEmpty && s.utf16.count <= 250 && s.range(of: "[/\\\\?#@\\p{Cc}]|%[a-fA-F0-9]{2}|^(local|file|content|playback-private|rom|custom):", options: [.regularExpression, .caseInsensitive]) == nil
+    }
+    static func isPublic(_ s: String) -> Bool {
+        if s.isEmpty || s.utf16.count > 1024 { return false }
+        if s.lowercased().hasPrefix("https:") { return portableURL(s) }
+        return s.range(of: "[\\\\?#@]|://|file:|^local:|^[a-z]:/|^//|^/(home|users|storage|sdcard|mnt|var|data)/|%[a-f0-9]{2}", options: [.regularExpression, .caseInsensitive]) == nil
+    }
+    static func isShareable(book id: String) -> Bool {
+        guard id.utf16.count <= 235, let p = Book.parts(id), p.provider.range(of: "^[\\w:.-]+$", options: .regularExpression) != nil else { return false }
+        return isPublic(p.provider) && isPublic(p.item)
+    }
+}
+
+/// What the desktop's watch document says, in this app's terms.
+struct WatchDoc {
+    struct Mark { var id: String; var season: Int?; var episode: Int?; var on: Bool; var at: Double }
+    struct Place { var id: String; var season: Int?; var episode: Int?; var progress: Progress }
+    var saved: [LibraryEntry] = []
+    var unsaved: Set<String> = []
+    var watching: [LibraryEntry] = []
+    var stopped: Set<String> = []
+    var places: [Place] = []
+    var marks: [Mark] = []
+
+    init(_ doc: [String: Any], old: [String: Any]) {
+        func rows(_ kind: String, _ d: [String: Any]) -> [String: Any] { (HarborSync.items(d)[kind] as? [String: Any])?["rows"] as? [String: Any] ?? [:] }
+        func gone(_ kind: String) -> Set<String> {
+            doc["partial"] as? Bool == true || HarborSync.items(doc)[kind] == nil ? [] : Set(rows(kind, old).keys).subtracting(rows(kind, doc).keys)
+        }
+        func number(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        func date(_ v: Any?) -> Date { Date(timeIntervalSince1970: (number(v) ?? 0) / 1000) }
+        func entry(_ v: Any) -> (LibraryEntry, [String: Any])? {
+            guard let o = v as? [String: Any], let id = o["id"] as? String, let name = o["name"] as? String else { return nil }
+            var e = LibraryEntry(id: id, type: o["type"] as? String ?? "movie", name: name)
+            e.poster = o["poster"] as? String
+            e.background = o["background"] as? String
+            return (e, o)
+        }
+        for v in rows("list", doc).values {
+            guard var (e, o) = entry(v) else { continue }
+            e.saved = true
+            e.modified = date(o["addedAt"])
+            saved.append(e)
+        }
+        unsaved = gone("list")
+        for v in rows("watching", doc).values {
+            guard var (e, o) = entry(v) else { continue }
+            e.lastWatched = date(o["t"])
+            e.season = number(o["season"]).map { Int($0) }
+            e.episode = number(o["episode"]).map { Int($0) }
+            let video = o["videoId"] as? String ?? Self.videoId(e.id, e.season, e.episode)
+            e.videoId = video
+            if let ms = number(o["positionMs"]), ms > 0, let length = number(o["durationMs"]), length > 0 {
+                e.progress[video] = Progress(position: ms / 1000, duration: length / 1000, at: date(o["t"]))
+            }
+            watching.append(e)
+        }
+        stopped = gone("watching")
+        for (k, v) in rows("positions", doc) {
+            // Without the length of the video a position cannot be shown.
+            guard let o = v as? [String: Any], let ms = number(o["ms"]), let part = number(o["pct"]), part > 0.001, part <= 1 else { continue }
+            let (id, s, n) = Self.split(k)
+            places.append(Place(id: id, season: s, episode: n, progress: Progress(position: ms / 1000, duration: ms / 1000 / part, at: date(o["t"]))))
+        }
+        for (k, v) in rows("overrides", doc) {
+            let p = k.components(separatedBy: "|")
+            guard p.count == 3, let s = Int(p[1]), let n = Int(p[2]), let o = v as? [String: Any], let on = o["watched"] as? Bool else { continue }
+            marks.append(Mark(id: p[0], season: s, episode: n, on: on, at: number(o["at"]) ?? 0))
+        }
+        for k in rows("movies", doc).keys { marks.append(Mark(id: k, on: true, at: 0)) }
+        for k in gone("movies") { marks.append(Mark(id: k, on: false, at: 0)) }
+    }
+
+    static func split(_ key: String) -> (String, Int?, Int?) {
+        guard let r = key.range(of: "\\|s\\d+e\\d+$", options: .regularExpression) else { return (key, nil, nil) }
+        let n = key[r].dropFirst(2).split(separator: "e").compactMap { Int($0) }
+        return (String(key[..<r.lowerBound]), n.first, n.last)
+    }
+    static func videoId(_ id: String, _ season: Int?, _ episode: Int?) -> String {
+        guard let episode else { return id }
+        if id.hasPrefix("tt") || id.hasPrefix("tmdb:") { return "\(id):\(season ?? 1):\(episode)" }
+        return "\(id):\(episode)"
+    }
+}

@@ -18,6 +18,11 @@ struct RootView: View {
             Page(.more) { MoreView() }.tabItem { Label("More", systemImage: "square.grid.2x2.fill") }.tag(Tab.more)
         }
         .fullScreenCover(isPresented: $player.isPresented) { PlayerView() }
+        #if DEBUG
+        .fullScreenCover(isPresented: .constant(Smoke.demoBook != nil)) {
+            if let f = Smoke.demoBook { BookReader(target: .file(f, nil), listen: true) }
+        }
+        #endif
         .onOpenURL { url in
             // A web page can open these links, so nothing is installed before the user agrees.
             guard ["stremio", "harbor"].contains(url.scheme ?? ""), url.path.lowercased().hasSuffix("manifest.json") else { return }
@@ -46,7 +51,7 @@ private struct Page<Content: View>: View {
         #if DEBUG
         // scripts/smoke.sh opens screens this way to photograph them.
         let env = ProcessInfo.processInfo.environment
-        if env["HARBOR_TAB"] == tab.rawValue, let open = env["HARBOR_OPEN"], !open.isEmpty {
+        if env["HARBOR_TAB"] == tab.rawValue, let open = env["HARBOR_OPEN"], !open.isEmpty, open != "reader" {
             if let r = Route(rawValue: open) { p.append(r) }
             else { p.append(Meta(id: open, type: env["HARBOR_TYPE"] ?? "movie", name: "")) }
         }
@@ -71,7 +76,7 @@ private struct Page<Content: View>: View {
                     }
                 }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { NarratorBar(); MiniPlayer() } }
     }
 }
 

@@ -14,6 +14,6 @@ bash scripts/prepare-engine.sh
 if [ "${1:-}" = test ]; then
   probe=build/SourcePackages/checkouts/AetherEngine/Sources/AetherEngine/Video/VTCapabilityProbe.swift
   chmod u+w "$probe"
-  sed -i '' 's/_RequireHardwareAcceleratedVideoDecoder: true,/_RequireHardwareAcceleratedVideoDecoder: ProcessInfo.processInfo.environment["HARBOR_ROUTE"] != "native",/' "$probe"
+  grep -q HARBOR_ROUTE "$probe" || sed -i '' 's/_RequireHardwareAcceleratedVideoDecoder: true,/_RequireHardwareAcceleratedVideoDecoder: ProcessInfo.processInfo.environment["HARBOR_ROUTE"] != "native",/' "$probe"
   grep -c HARBOR_ROUTE "$probe"
 fi

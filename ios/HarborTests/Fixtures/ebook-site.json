@@ -1,0 +1,5 @@
+{ "name": "Demo library", "baseUrl": "https://fixture.example/", "popularPath": "/list.html?p={page}", "searchPath": "/list.html?q={query}",
+  "list": { "item": ".item", "title": "a", "link": "a@href", "cover": "img@src" },
+  "detail": { "title": "h1", "description": ".story", "author": ".author" },
+  "chapters": { "item": ".chapter", "link": "@href", "title": "@title|" },
+  "content": { "body": ".text" } }

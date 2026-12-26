@@ -35,50 +35,133 @@ jobs:
           path: ${{ runner.temp }}/clips
           retention-days: 1
 
-  # One job for both tests: they share a build.
-  test:
-    name: Unit and playback tests
-    needs: clips
+  build:
+    name: Build for tests
     runs-on: macos-26-intel
-    timeout-minutes: 70
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      # The engine and its packages take most of the time and hardly ever change.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ios/build
+          key: ios-test-${{ hashFiles('ios/project.yml', 'ios/scripts/setup.sh', 'ios/scripts/prepare-engine.sh') }}-${{ github.run_id }}
+          restore-keys: ios-test-${{ hashFiles('ios/project.yml', 'ios/scripts/setup.sh', 'ios/scripts/prepare-engine.sh') }}-
+      - run: bash scripts/setup.sh test
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project Harbor.xcodeproj -scheme Harbor -configuration Debug -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO > build.log 2>&1 \
+            || { grep -E "error:" build.log | sort -u | head -80; tail -20 build.log; exit 1; }
+          tar -czf app.tgz build/Build/Products/*.xctestrun build/Build/Products/Debug-iphonesimulator/Harbor.app
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ios/build
+          key: ios-test-${{ hashFiles('ios/project.yml', 'ios/scripts/setup.sh', 'ios/scripts/prepare-engine.sh') }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-app
+          path: ios/app.tgz
+          retention-days: 1
+
+  unit:
+    name: Unit tests
+    needs: build
+    runs-on: macos-26-intel
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
-          name: clips
-          path: ${{ runner.temp }}/clips
-      - run: bash scripts/setup.sh test
-      - name: Build
+          name: test-app
+          path: ${{ runner.temp }}/app
+      - name: Start the simulator
+        timeout-minutes: 12
         run: |
-          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          tar -xzf "$RUNNER_TEMP/app/app.tgz"
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py )
           echo "udid=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
-          xcodebuild build-for-testing -project Harbor.xcodeproj -scheme Harbor -configuration Debug -destination "id=$udid" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
-          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl bootstatus "$udid" -b > /dev/null
       - name: Unit tests
+        timeout-minutes: 15
         run: |
-          xcodebuild test-without-building -project Harbor.xcodeproj -scheme Harbor -destination "id=$udid" -derivedDataPath build > test.log 2>&1
+          xcodebuild test-without-building -xctestrun build/Build/Products/*.xctestrun -destination "id=$udid" > test.log 2>&1
           code=$?
-          grep -E "error:|Test Case.*(passed|failed)|Executed" test.log
+          grep -E "error:|Test Case.*(passed|failed|skipped)|Executed" test.log
           exit $code
         shell: bash {0}
-      - name: Play
-        if: "!cancelled() && env.udid != ''"
-        run: bash scripts/smoke.sh "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app "$RUNNER_TEMP/clips" "$RUNNER_TEMP/out"
-      - name: Photograph the iPad layout
-        if: "!cancelled() && env.udid != ''"
+
+  play:
+    name: Playback, ${{ matrix.route }}
+    needs: [clips, build]
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [software, native]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-app
+          path: ${{ runner.temp }}/app
+      - uses: actions/download-artifact@v4
+        with:
+          name: clips
+          path: ${{ runner.temp }}/clips
+      - name: Start the simulator
+        timeout-minutes: 12
         run: |
-          xcrun simctl shutdown "$udid"
-          ipad=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py iPad)
-          xcrun simctl boot "$ipad"
-          xcrun simctl bootstatus "$ipad" -b > /dev/null
-          xcrun simctl install "$ipad" build/Build/Products/Debug-iphonesimulator/Harbor.app
-          bash scripts/photos.sh "$ipad" "$RUNNER_TEMP/out/ipad"
+          tar -xzf "$RUNNER_TEMP/app/app.tgz"
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py )
+          echo "udid=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b > /dev/null
+      - name: Play
+        timeout-minutes: 15
+        run: bash scripts/smoke.sh "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app "$RUNNER_TEMP/clips" "$RUNNER_TEMP/out" ${{ matrix.route }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playback
+          name: playback-${{ matrix.route }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  photos:
+    name: Photos, ${{ matrix.device }}
+    needs: build
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-app
+          path: ${{ runner.temp }}/app
+      - name: Start the simulator
+        timeout-minutes: 12
+        run: |
+          tar -xzf "$RUNNER_TEMP/app/app.tgz"
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py ${{ matrix.device }})
+          echo "udid=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b > /dev/null
+      - name: Photograph the screens
+        timeout-minutes: 20
+        run: |
+          xcrun simctl install "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app
+          bash scripts/photos.sh "$udid" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: photos-${{ matrix.device }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 
@@ -88,17 +171,27 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: ios/build
+          key: ios-ipa-${{ hashFiles('ios/project.yml', 'ios/scripts/setup.sh', 'ios/scripts/prepare-engine.sh') }}-${{ github.run_id }}
+          restore-keys: ios-ipa-${{ hashFiles('ios/project.yml', 'ios/scripts/setup.sh', 'ios/scripts/prepare-engine.sh') }}-
       - run: bash scripts/setup.sh
       - name: Build
         run: |
           xcodebuild build -project Harbor.xcodeproj -scheme Harbor -configuration Release -destination generic/platform=iOS \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
+            -derivedDataPath build COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Harbor.app Payload/
           lipo -archs Payload/Harbor.app/Harbor
           zip -qry build.ipa Payload
           python3 scripts/package.py build.ipa Harbor.ipa
           ls -l Harbor.ipa
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ios/build
+          key: ios-ipa-${{ hashFiles('ios/project.yml', 'ios/scripts/setup.sh', 'ios/scripts/prepare-engine.sh') }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with:
           name: Harbor-ipa

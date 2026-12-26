@@ -7,6 +7,7 @@ struct DetailView: View {
     @State private var season: Int?
     @State private var target: Target?
     @State private var expanded = false
+    @State private var facts = TitleFacts()
     @State private var library = Library.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
     struct Target: Identifiable { var meta: Meta; var video: Video; var id: String { video.id } }
@@ -39,10 +40,9 @@ struct DetailView: View {
                         Text(d).foregroundStyle(Theme.ink.opacity(0.85)).lineLimit(expanded ? nil : 4)
                             .onTapGesture { expanded.toggle() }
                     }
-                    if let cast = meta.cast, !cast.isEmpty {
-                        Text("Cast: ").foregroundStyle(Theme.muted) + Text(cast.prefix(6).joined(separator: ", "))
-                    }
+                    FactsHeader(facts: facts)
                     if hasEpisodes { episodes }
+                    FactsSections(facts: facts, cast: meta.cast ?? [])
                 }
                 .font(.subheadline)
                 .padding(.horizontal)
@@ -60,6 +60,7 @@ struct DetailView: View {
             isLoading = false
             season = nextUp?.season ?? meta.orderedVideos.first?.season
         }
+        .task(id: preview.id) { await TitleFactsLoader.load(preview.id, type: preview.isSeries ? "series" : "movie") { facts = $0 } }
     }
 
     private var header: some View {
@@ -137,6 +138,9 @@ struct DetailView: View {
                     Text([v.episode.map(String.init), v.title].compactMap { $0 }.joined(separator: ". ")).font(.subheadline.weight(.semibold)).lineLimit(2)
                     HStack(spacing: 6) {
                         if seen { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent).accessibilityLabel("Watched") }
+                        if let r = facts.episodeRatings["\(v.season ?? 1):\(v.episode ?? 0)"] {
+                            Label(r.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill").foregroundStyle(Theme.accent)
+                        }
                         if let d = v.released { Text(v.isOut ? d.formatted(date: .abbreviated, time: .omitted) : "Airs \(d.formatted(date: .abbreviated, time: .omitted))") }
                     }
                     .font(.caption).foregroundStyle(Theme.muted)
@@ -150,6 +154,126 @@ struct DetailView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(seen ? "Mark as not watched" : "Mark as watched", systemImage: seen ? "circle" : "checkmark.circle") { library.setWatched(meta, v, !seen) }
+        }
+    }
+}
+
+/// Scores, age rating and the people behind the title.
+private struct FactsHeader: View {
+    var facts: TitleFacts
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if facts.rating != nil || !facts.scores.isEmpty || facts.certification != nil {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        if let c = facts.certification { box(c, "Age rating") }
+                        if let r = facts.rating {
+                            box(r.formatted(.number.precision(.fractionLength(1))), facts.votes.map { "IMDb · \($0.formatted(.number.notation(.compactName))) votes" } ?? "IMDb")
+                        }
+                        ForEach(facts.scores) { box($0.value, $0.source) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            if !facts.directors.isEmpty { line(facts.directors.count == 1 ? "Director" : "Directors", facts.directors) }
+            if !facts.writers.isEmpty { line(facts.writers.count == 1 ? "Writer" : "Writers", facts.writers) }
+        }
+    }
+    private func box(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(.subheadline.bold().monospacedDigit())
+            Text(label).font(.caption2).foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7).background(Theme.surface, in: .rect(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+    private func line(_ label: String, _ names: [String]) -> some View {
+        Text("\(label)  ").foregroundStyle(Theme.muted) + Text(names.prefix(4).joined(separator: ", "))
+    }
+}
+
+/// Cast, trailers, information, awards and the parents guide.
+private struct FactsSections: View {
+    var facts: TitleFacts
+    var cast: [String]
+    @State private var allAwards = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let people = facts.people.isEmpty ? cast.map { TitleFacts.Person(id: $0, name: $0) } : facts.people
+        VStack(alignment: .leading, spacing: 22) {
+            if !people.isEmpty { section("Cast") { peopleRow(people) } }
+            if !facts.trailers.isEmpty { section("Trailers") { trailers } }
+            if !facts.rows.isEmpty { section("Information") { table(facts.rows.map { ($0.label, $0.value) }) } }
+            if facts.awardsLine != nil || !facts.awards.isEmpty { section("Awards") { awards } }
+            if !facts.guide.isEmpty { section("Parents guide") { table(facts.guide.map { ($0.category, $0.severity) }) } }
+        }
+    }
+    private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+        let content = content()
+        return VStack(alignment: .leading, spacing: 10) { Text(title).font(.headline).accessibilityAddTraits(.isHeader); content }
+    }
+    @ViewBuilder private func peopleRow(_ people: [TitleFacts.Person]) -> some View {
+        if people.contains(where: { $0.image != nil }) {
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(people) { p in
+                        VStack(spacing: 5) {
+                            RemoteImage(p.image, side: 100, placeholder: "person.fill").frame(width: 72, height: 72).background(Theme.surface).clipShape(.circle)
+                            Text(p.name).font(.caption.weight(.semibold)).lineLimit(2)
+                            if let r = p.role { Text(r).font(.caption2).foregroundStyle(Theme.muted).lineLimit(2) }
+                        }
+                        .multilineTextAlignment(.center).frame(width: 88)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden).frame(height: 145)
+        } else {
+            Text(people.prefix(12).map(\.name).joined(separator: ", ")).foregroundStyle(Theme.ink.opacity(0.85))
+        }
+    }
+    private var trailers: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 12) {
+                ForEach(facts.trailers) { t in
+                    Button { if let u = URL(string: "https://www.youtube.com/watch?v=\(t.id)") { openURL(u) } } label: {
+                        RemoteImage("https://i.ytimg.com/vi/\(t.id)/mqdefault.jpg", side: 200, placeholder: "").frame(width: 200, height: 112)
+                            .overlay { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4) }
+                            .clipShape(.rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("\(t.title), opens YouTube")
+                }
+            }
+        }
+        .scrollIndicators(.hidden).frame(height: 112)
+    }
+    private func table(_ rows: [(String, String)]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rows, id: \.0) { label, value in
+                HStack(alignment: .top) {
+                    Text(label).foregroundStyle(Theme.muted)
+                    Spacer(minLength: 16)
+                    Text(value).multilineTextAlignment(.trailing)
+                }
+                .padding(.vertical, 9).padding(.horizontal, 12)
+                .accessibilityElement(children: .combine)
+                if label != rows.last?.0 { Divider().padding(.leading, 12) }
+            }
+        }
+        .background(Theme.surface, in: .rect(cornerRadius: 12))
+    }
+    private var awards: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let l = facts.awardsLine { Text(l) }
+            ForEach(allAwards ? facts.awards : Array(facts.awards.prefix(5))) { a in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: a.won ? "trophy.fill" : "trophy").font(.caption).foregroundStyle(a.won ? Theme.accent : Theme.muted)
+                        .accessibilityLabel(a.won ? "Won" : "Nominated")
+                    Text([a.name, a.year.map(String.init)].compactMap { $0 }.joined(separator: ", ")).foregroundStyle(a.won ? Theme.ink : Theme.muted)
+                }
+            }
+            if facts.awards.count > 5 { Button(allAwards ? "Show less" : "Show all \(facts.awards.count)") { allAwards.toggle() }.frame(minHeight: 40) }
         }
     }
 }

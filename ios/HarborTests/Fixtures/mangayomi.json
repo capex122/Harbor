@@ -1,0 +1,4 @@
+[ { "id": 77, "name": "Demo Mangayomi", "langs": ["fr", "en"], "ids": { "en": 771 }, "baseUrl": "https://fixture.example", "version": "0.1.0",
+    "sourceCodeUrl": "https://fixture.example/yomi.js", "sourceCodeLanguage": 1, "itemType": 0 },
+  { "id": 78, "name": "Dart only", "lang": "en", "baseUrl": "https://fixture.example", "version": "1",
+    "sourceCodeUrl": "https://fixture.example/other.dart", "sourceCodeLanguage": 0, "itemType": 0 } ]

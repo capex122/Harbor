@@ -1,0 +1,1 @@
+{ "name": "Test books", "type": "ebook", "plugins": [ { "id": "books", "name": "Demo books", "version": "1", "lang": "en", "entry": "books.js" } ] }

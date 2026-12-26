@@ -90,7 +90,7 @@ struct HomeView: View {
 
     private var continueRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Continue watching").font(.title3.bold()).padding(.horizontal)
+            Text("Continue watching").font(.headline).padding(.horizontal)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(library.continueWatching.prefix(20)) { e in
@@ -124,15 +124,16 @@ struct HomeView: View {
 
 private struct HeroView: View {
     var meta: Meta
+    @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
         NavigationLink(value: meta) {
-            RemoteImage(meta.background ?? meta.poster, side: 430, placeholder: "").frame(height: 300)
+            RemoteImage(meta.background ?? meta.poster, side: Sizes.banner(sizeClass), placeholder: "").bannerHeight(0.42)
                 .overlay {
                     LinearGradient(colors: [.clear, Theme.canvas.opacity(0.35), Theme.canvas], startPoint: .top, endPoint: .bottom)
                 }
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(meta.name).font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7)
+                        Text(meta.name).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.7)
                         FactsLine(meta: meta)
                     }
                     .multilineTextAlignment(.leading)
@@ -154,24 +155,26 @@ struct FactsLine: View {
             if let r = meta.runtime { Text(r) }
             if let g = meta.genres?.prefix(2), !g.isEmpty { Text(g.joined(separator: ", ")).lineLimit(1) }
         }
-        .font(.subheadline).foregroundStyle(Theme.muted)
+        .font(.footnote).foregroundStyle(Theme.muted)
     }
 }
 
 struct PosterCard: View {
     var meta: Meta
-    var width: CGFloat? = 118
+    /// In a grid the column decides the width.
+    var inGrid = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var library = Library.shared
     var body: some View {
         NavigationLink(value: meta) {
             VStack(alignment: .leading, spacing: 6) {
-                RemoteImage(meta.poster, side: 190)
+                RemoteImage(meta.poster, side: 250)
                     .aspectRatio(2 / 3, contentMode: .fit)
                     .background(Theme.surface)
                     .clipShape(.rect(cornerRadius: 10))
                 Text(meta.name).font(.caption.weight(.medium)).lineLimit(1)
             }
-            .frame(width: width)
+            .frame(width: inGrid ? nil : Sizes.poster(sizeClass))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(meta.name)
@@ -187,13 +190,14 @@ private struct CatalogRow: View {
     var ref: CatalogRef
     @State private var items: [Meta] = []
     @State private var failed = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         if failed { Color.clear.frame(height: 0) } else {
             VStack(alignment: .leading, spacing: 10) {
                 NavigationLink(value: ref) {
                     HStack(spacing: 5) {
-                        Text(ref.title).font(.title3.bold())
+                        Text(ref.title).font(.headline)
                         Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Theme.muted)
                     }
                     .frame(minHeight: 32).contentShape(.rect)
@@ -202,8 +206,8 @@ private struct CatalogRow: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
                         if items.isEmpty {
-                            ForEach(0..<4, id: \.self) { _ in
-                                RoundedRectangle(cornerRadius: 10).fill(Theme.surface).frame(width: 118, height: 177)
+                            ForEach(0..<8, id: \.self) { _ in
+                                RoundedRectangle(cornerRadius: 10).fill(Theme.surface).frame(width: Sizes.poster(sizeClass), height: Sizes.poster(sizeClass) * 1.5)
                                     .frame(maxHeight: .infinity, alignment: .top)
                             }
                         }
@@ -212,7 +216,7 @@ private struct CatalogRow: View {
                     .padding(.horizontal)
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: 202)
+                .frame(height: Sizes.posterRow(sizeClass))
             }
             .task(id: ref) {
                 guard items.isEmpty else { return }
@@ -283,10 +287,11 @@ struct CatalogView: View {
 struct PosterGrid: View {
     var items: [Meta]
     var reachedEnd: () -> Void = {}
+    @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 12)], spacing: 16) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .regular ? 140 : 100, maximum: 190), spacing: 12)], spacing: 16) {
             ForEach(items) { m in
-                PosterCard(meta: m, width: nil).onAppear { if m.id == items.last?.id { reachedEnd() } }
+                PosterCard(meta: m, inGrid: true).onAppear { if m.id == items.last?.id { reachedEnd() } }
             }
         }
         .padding()
@@ -297,6 +302,7 @@ struct SearchView: View {
     @State private var query = ProcessInfo.processInfo.environment["HARBOR_QUERY"] ?? ""
     @State private var groups: [(title: String, items: [Meta])] = []
     @State private var isSearching = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var store = AddonStore.shared
 
     var body: some View {
@@ -305,11 +311,11 @@ struct SearchView: View {
                 if isSearching { ProgressView().frame(maxWidth: .infinity).padding() }
                 ForEach(groups, id: \.title) { g in
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(g.title).font(.title3.bold()).padding(.horizontal)
+                        Text(g.title).font(.headline).padding(.horizontal)
                         ScrollView(.horizontal) {
                             LazyHStack(spacing: 12) { ForEach(g.items) { PosterCard(meta: $0) } }.padding(.horizontal)
                         }
-                        .scrollIndicators(.hidden).frame(height: 202)
+                        .scrollIndicators(.hidden).frame(height: Sizes.posterRow(sizeClass))
                     }
                 }
                 if groups.isEmpty, !isSearching {
@@ -320,7 +326,7 @@ struct SearchView: View {
             .padding(.vertical)
         }
         .background(Theme.canvas)
-        .navigationTitle("Search")
+        .navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, anime")
         .autocorrectionDisabled()
         .task(id: "\(query)|\(store.enabled.count)") { await search() }

@@ -56,6 +56,7 @@ check = zipfile.ZipFile(sys.argv[2])
 assert check.testzip() is None
 names = {i.filename: i.external_attr >> 16 for i in check.infolist()}
 assert names[APP + app["CFBundleExecutable"]] & 0o111, "the app is not executable"
+assert any(n.startswith(APP + app.get("UILaunchStoryboardName", "?") + ".storyboardc/") for n in names), "without a launch screen iOS shrinks the app"
 assert all(m & 0o200 for m in names.values()), "a file is still read-only"
 assert fixed == sum(n.endswith(".framework/Info.plist") for n in names)
 print(f"{sys.argv[2]}: iOS {wanted} and later, {fixed} frameworks")

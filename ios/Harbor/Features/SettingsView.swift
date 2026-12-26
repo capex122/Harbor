@@ -20,7 +20,7 @@ struct SettingsView: View {
                     Button("Sign out", role: .destructive) { account.signOut() }
                 } else {
                     Button("Sign in") { signingIn = true }
-                    Text("Optional. Brings your addons, library and progress to this phone.").font(.footnote).foregroundStyle(Theme.muted)
+                    Text("Optional. Brings your addons, library and progress to this device.").font(.footnote).foregroundStyle(Theme.muted)
                 }
             }
             Section {
@@ -60,7 +60,7 @@ struct SettingsView: View {
             }
         }
         .harborList()
-        .navigationTitle("Settings")
+        .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $signingIn) { SignInView() }
     }
     private var languages: some View { ForEach(Lang.common.sorted { Lang.name($0) < Lang.name($1) }, id: \.self) { Text(Lang.name($0)).tag($0) } }
@@ -114,7 +114,7 @@ private struct LicensesView: View {
             item("Deezer", "Music charts and 30-second previews.", "https://www.deezer.com")
         }
         .harborList()
-        .navigationTitle("Licenses")
+        .navigationTitle("Licenses").navigationBarTitleDisplayMode(.inline)
     }
     private func item(_ name: String, _ text: String, _ link: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {

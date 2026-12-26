@@ -35,7 +35,7 @@ struct AddonsView: View {
             .listRowBackground(Theme.surface)
         }
         .harborList()
-        .navigationTitle("Addons")
+        .navigationTitle("Addons").navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .alert("Add an addon", isPresented: $asking) {
             TextField("https://…/manifest.json", text: $link).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)

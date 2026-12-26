@@ -23,7 +23,7 @@ struct LiveView: View {
         }
         .listStyle(.plain)
         .harborList()
-        .navigationTitle("Live TV")
+        .navigationTitle("Live TV").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Channels")
         .toolbar {
             if !live.groups.isEmpty {

@@ -66,6 +66,15 @@ jobs:
       - name: Play
         if: "!cancelled() && env.udid != ''"
         run: bash scripts/smoke.sh "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app "$RUNNER_TEMP/clips" "$RUNNER_TEMP/out"
+      - name: Photograph the iPad layout
+        if: "!cancelled() && env.udid != ''"
+        run: |
+          xcrun simctl shutdown "$udid"
+          ipad=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py iPad)
+          xcrun simctl boot "$ipad"
+          xcrun simctl bootstatus "$ipad" -b > /dev/null
+          xcrun simctl install "$ipad" build/Build/Products/Debug-iphonesimulator/Harbor.app
+          bash scripts/photos.sh "$ipad" "$RUNNER_TEMP/out/ipad"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

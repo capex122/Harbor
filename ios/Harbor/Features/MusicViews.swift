@@ -37,7 +37,7 @@ struct MusicView: View {
                     }
                     .listRowBackground(Color.clear)
                 }
-                Section("On this iPhone") {
+                Section("On this device") {
                     ForEach(Array(local.enumerated()), id: \.element.id) { i, t in TrackRow(track: t) { MusicPlayer.shared.play(local, at: i) } }
                     Button("Import audio files", systemImage: "square.and.arrow.down") { importing = true }
                 }
@@ -51,7 +51,7 @@ struct MusicView: View {
             }
         }
         .harborList()
-        .navigationTitle("Music")
+        .navigationTitle("Music").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Songs and artists")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Music"); Task { local = await MusicPlayer.localTracks() } }
@@ -164,7 +164,7 @@ private struct NowPlayingView: View {
             RemoteImage(url: music.current?.artwork, side: 320, placeholder: "music.note").frame(maxWidth: 320).aspectRatio(1, contentMode: .fit)
                 .background(Theme.surface).clipShape(.rect(cornerRadius: 18))
             VStack(spacing: 4) {
-                Text(music.current?.title ?? "").font(.title2.bold()).lineLimit(2).multilineTextAlignment(.center)
+                Text(music.current?.title ?? "").font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center)
                 Text(music.current?.artist ?? "").foregroundStyle(Theme.muted)
                 if music.current?.isPreview == true { Text("30-second preview").font(.caption).foregroundStyle(Theme.muted) }
             }

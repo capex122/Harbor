@@ -24,11 +24,17 @@ enum Smoke {
     }
     private static var time: Double { player.engine?.currentTime ?? 0 }
 
-    /// Asks the script on the Mac for a screenshot and waits until it is taken.
+    /// Asks the script on the Mac for a screenshot and waits until it is taken. That can take many seconds, so the
+    /// clip is paused meanwhile and does not play to its end.
     private static func shot(_ name: String) async {
+        let resume = player.phase == .playing
+        if resume { player.toggle() }
         let f = URL.documentsDirectory.appending(path: "shot")
         try? Data(name.utf8).write(to: f)
         for _ in 0..<400 where FileManager.default.fileExists(atPath: f.path) { try? await Task.sleep(for: .milliseconds(100)) }
+        guard resume else { return }
+        player.toggle()
+        for _ in 0..<50 where player.phase != .playing { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     private static func request(_ base: String, _ file: String, id: String) -> PlayRequest {

@@ -8,6 +8,7 @@ struct DetailView: View {
     @State private var target: Target?
     @State private var expanded = false
     @State private var library = Library.shared
+    @Environment(\.horizontalSizeClass) private var sizeClass
     struct Target: Identifiable { var meta: Meta; var video: Video; var id: String { video.id } }
 
     private var meta: Meta { full ?? preview }
@@ -35,7 +36,7 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     actions
                     if let d = meta.description {
-                        Text(d).font(.body).foregroundStyle(Theme.ink.opacity(0.85)).lineLimit(expanded ? nil : 4)
+                        Text(d).foregroundStyle(Theme.ink.opacity(0.85)).lineLimit(expanded ? nil : 4)
                             .onTapGesture { expanded.toggle() }
                     }
                     if let cast = meta.cast, !cast.isEmpty {
@@ -62,11 +63,11 @@ struct DetailView: View {
     }
 
     private var header: some View {
-        RemoteImage(meta.background ?? meta.poster, side: 430, placeholder: "").frame(height: 260)
+        RemoteImage(meta.background ?? meta.poster, side: Sizes.banner(sizeClass), placeholder: "").bannerHeight(0.36)
             .overlay { LinearGradient(colors: [.clear, Theme.canvas], startPoint: .center, endPoint: .bottom) }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(meta.name).font(.title.bold()).lineLimit(3)
+                    Text(meta.name).font(.title3.bold()).lineLimit(3)
                     FactsLine(meta: meta)
                 }
                 .padding(.horizontal)
@@ -110,7 +111,7 @@ struct DetailView: View {
         let shown = seasons.count > 1 ? all.filter { $0.season == season } : all
         return LazyVStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Episodes").font(.title3.bold())
+                Text("Episodes").font(.headline)
                 Spacer()
                 if seasons.count > 1 {
                     Picker("Season", selection: $season) {

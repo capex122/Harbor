@@ -12,7 +12,7 @@ struct MangaHomeView: View {
 
     var body: some View {
         List {
-            Section("On this iPhone") {
+            Section("On this device") {
                 ForEach(files, id: \.self) { f in
                     NavigationLink(f.deletingPathExtension().lastPathComponent) { ComicFileView(file: f) }
                         .swipeActions { Button("Delete", role: .destructive) { try? FileManager.default.removeItem(at: f); refreshFiles() } }
@@ -42,7 +42,7 @@ struct MangaHomeView: View {
             }
         }
         .harborList()
-        .navigationTitle("Manga")
+        .navigationTitle("Manga").navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "cbz") ?? .zip, .zip], allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Comics"); refreshFiles() }
         }

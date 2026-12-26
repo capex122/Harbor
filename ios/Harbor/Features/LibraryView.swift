@@ -16,7 +16,7 @@ struct LibraryView: View {
             PosterGrid(items: items)
         }
         .background(Theme.canvas)
-        .navigationTitle("Library")
+        .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
         .toolbar { NavigationLink(value: Route.calendar) { Label("Calendar", systemImage: "calendar") } }
         .refreshable { try? await StremioAccount.shared.sync(force: true) }
     }

@@ -266,7 +266,7 @@ final class MusicPlayer {
                 return try? await item.load(.stringValue)
             }
             out.append(Track(id: "file:\(u.lastPathComponent)", title: await text(.commonIdentifierTitle) ?? u.deletingPathExtension().lastPathComponent,
-                             artist: await text(.commonIdentifierArtist) ?? "On this iPhone", album: await text(.commonIdentifierAlbumName),
+                             artist: await text(.commonIdentifierArtist) ?? "On this device", album: await text(.commonIdentifierAlbumName),
                              url: u, duration: try? await asset.load(.duration).seconds))
         }
         return out

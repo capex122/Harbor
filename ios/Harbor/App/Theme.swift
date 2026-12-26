@@ -15,15 +15,28 @@ enum Theme {
 
 extension View {
     /// A list or form on Harbor's canvas instead of the system grey.
-    func harborList() -> some View { scrollContentBackground(.hidden).background(Theme.canvas) }
+    func harborList() -> some View { font(.subheadline).scrollContentBackground(.hidden).background(Theme.canvas) }
+
+    /// A banner that takes a share of the visible height, so it suits a small iPhone, an iPad and both orientations.
+    func bannerHeight(_ share: CGFloat) -> some View {
+        containerRelativeFrame(.vertical) { height, _ in min(max(height * share, 200), 560) }
+    }
+}
+
+/// Sizes that differ between a phone and the wide layout of an iPad.
+enum Sizes {
+    static func poster(_ c: UserInterfaceSizeClass?) -> CGFloat { c == .regular ? 150 : 108 }
+    static func posterRow(_ c: UserInterfaceSizeClass?) -> CGFloat { poster(c) * 1.5 + 25 }
+    /// Points of the longer side a full-width picture is decoded for.
+    static func banner(_ c: UserInterfaceSizeClass?) -> CGFloat { c == .regular ? 1000 : 430 }
 }
 
 /// Main action: dark text on the accent, readable at any size.
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).foregroundStyle(.black).lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: 50)
+        configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(.black).lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 46)
             .background(Theme.accent.opacity(!enabled ? 0.4 : configuration.isPressed ? 0.75 : 1), in: .rect(cornerRadius: 14))
     }
 }
@@ -34,7 +47,7 @@ struct Chip: View {
     var action: () -> Void
     var body: some View {
         Button(action: action) {
-            Text(title).font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(minHeight: 36)
+            Text(title).font(.footnote.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 32)
                 .foregroundStyle(on ? Color.black : Theme.ink)
                 .background(on ? Theme.ink : Theme.elevated, in: .capsule)
                 .frame(minHeight: 44).contentShape(.rect)

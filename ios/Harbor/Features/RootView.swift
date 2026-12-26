@@ -90,7 +90,7 @@ struct MoreView: View {
             }
         }
         .harborList()
-        .navigationTitle("More")
+        .navigationTitle("More").navigationBarTitleDisplayMode(.inline)
     }
     private func row(_ title: String, _ icon: String, _ route: Route) -> some View {
         NavigationLink(value: route) { Label(title, systemImage: icon).frame(minHeight: 34) }.listRowBackground(Theme.surface)

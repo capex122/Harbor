@@ -34,7 +34,7 @@ struct BooksView: View {
             .listRowBackground(Theme.surface)
         }
         .harborList()
-        .navigationTitle("Books")
+        .navigationTitle("Books").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Title or author")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.epub], allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Books"); refresh() }
@@ -95,7 +95,7 @@ private struct BookView: View {
         ScrollView {
             VStack(spacing: 16) {
                 RemoteImage(url: book.cover, side: 260, mode: .fit, placeholder: "book").frame(height: 260)
-                Text(book.title).font(.title2.bold()).multilineTextAlignment(.center)
+                Text(book.title).font(.title3.bold()).multilineTextAlignment(.center)
                 Text(book.author).foregroundStyle(Theme.muted)
                 Button(busy ? "Downloading" : "Read") { Task { await read() } }.buttonStyle(PrimaryButton()).disabled(busy)
                 if let error { Text(error).foregroundStyle(Theme.accent) }

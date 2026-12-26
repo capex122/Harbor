@@ -28,7 +28,7 @@ enum Smoke {
     private static func shot(_ name: String) async {
         let f = URL.documentsDirectory.appending(path: "shot")
         try? Data(name.utf8).write(to: f)
-        for _ in 0..<100 where FileManager.default.fileExists(atPath: f.path) { try? await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<400 where FileManager.default.fileExists(atPath: f.path) { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     private static func request(_ base: String, _ file: String, id: String) -> PlayRequest {
@@ -51,28 +51,48 @@ enum Smoke {
             row["size"] = "\(e.sourceVideoWidth)x\(e.sourceVideoHeight)"
         }
         results.append(row)
-        print("SMOKE \(row)")
+        log("SMOKE \(row)")
         player.close()
         try? await Task.sleep(for: .milliseconds(700))
     }
 
-    private static func started(_ seconds: Double = 2) async throws {
-        try await wait("first picture") { player.hasPicture }
+    private nonisolated static func log(_ line: String) {
+        fputs("\(Date().formatted(.iso8601.time(includingFractionalSeconds: true))) \(line)\n", stderr)
+    }
+
+    /// Waits for moving video and returns how long the first picture took. The limit is generous because the first
+    /// video after an install takes long on a virtual Mac; the result shows the real time.
+    @discardableResult
+    private static func started(_ seconds: Double = 2) async throws -> Double {
+        let began = Date()
+        try await wait("first picture", 90) { player.hasPicture }
+        let first = (Date().timeIntervalSince(began) * 10).rounded() / 10
         try await wait("playing") { player.phase == .playing }
         let t = time
         try await wait("time advances") { time >= t + seconds }
         try check(player.engine?.audioDelivery != .droppedNoPipeline, "the sound was dropped")
+        return first
+    }
+
+    /// The route an iPhone takes for H.264 and HEVC. Virtual Macs have no hardware decoder, so the engine picks
+    /// software there unless scripts/setup.sh prepared a test build and HARBOR_ROUTE is "native".
+    private static func checkRoute() throws {
+        guard env["HARBOR_ROUTE"] == "native" else { return }
+        let r = player.engine?.videoRoute
+        try check(r == .loopback, "expected the hardware route, got \(r.map { "\($0)" } ?? "none")")
     }
 
     static func run() async {
         guard let base = env["HARBOR_SMOKE"] else { return }
+        EngineLog.handler = { log($0) }
         AppSettings.shared.subtitleLanguage = "en"
         AppSettings.shared.subtitlesOn = true
         AppSettings.shared.autoplayNext = false
 
         await run("mkv-h264 play pause seek subtitles") {
             player.play(request(base, "h264.mkv", id: "mkv"))
-            try await started()
+            let first = try await started()
+            try checkRoute()
             try check(player.duration > 50, "wrong length \(player.duration)")
             try check(player.audioTracks.count == 2, "\(player.audioTracks.count) audio tracks")
             try check(player.subtitleTracks.count == 1, "\(player.subtitleTracks.count) subtitle tracks")
@@ -97,7 +117,7 @@ enum Smoke {
                 try await wait("time advances after audio switch") { time > t + 1 }
             }
             await shot("player-seeked")
-            return ["cpuPaused": idle, "cpuPlaying": await cpu(3)]
+            return ["firstPicture": first, "cpuPaused": idle, "cpuPlaying": await cpu(3)]
         }
         await run("resume where it stopped") {
             guard let at = Library.shared.resumePosition("smoke-mkv", videoId: "smoke-mkv") else { throw Failed(message: "no position was saved") }
@@ -110,8 +130,8 @@ enum Smoke {
             try check(time > at - 6, "started at \(time), not \(at)")
             return ["savedAt": at]
         }
-        await run("mp4-hevc") { player.play(request(base, "hevc.mp4", id: "hevc")); try await started(); await shot("player-hevc"); return [:] }
-        await run("webm-vp9") { player.play(request(base, "vp9.webm", id: "vp9")); try await started(); await shot("player-vp9"); return [:] }
+        await run("mp4-hevc") { player.play(request(base, "hevc.mp4", id: "hevc")); let t = try await started(); try checkRoute(); await shot("player-hevc"); return ["firstPicture": t] }
+        await run("webm-vp9") { player.play(request(base, "vp9.webm", id: "vp9")); let t = try await started(); await shot("player-vp9"); return ["firstPicture": t] }
         await run("hls") { player.play(request(base, "hls/index.m3u8", id: "hls")); try await started(); return [:] }
         await run("mpegts as live channel") {
             var r = PlayRequest(title: "Channel", url: URL(string: "\(base)/live.ts")!)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Route: Hashable { case addons, settings, calendar, manga, books, music }
+enum Route: String, Hashable { case addons, settings, calendar, manga, books, music }
 
 struct RootView: View {
     enum Tab: String { case home, search, live, library, more }
@@ -11,11 +11,11 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            page { HomeView() }.tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
-            page { SearchView() }.tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
-            page { LiveView() }.tabItem { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }.tag(Tab.live)
-            page { LibraryView() }.tabItem { Label("Library", systemImage: "bookmark.fill") }.tag(Tab.library)
-            page { MoreView() }.tabItem { Label("More", systemImage: "square.grid.2x2.fill") }.tag(Tab.more)
+            Page(.home) { HomeView() }.tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
+            Page(.search) { SearchView() }.tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
+            Page(.live) { LiveView() }.tabItem { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }.tag(Tab.live)
+            Page(.library) { LibraryView() }.tabItem { Label("Library", systemImage: "bookmark.fill") }.tag(Tab.library)
+            Page(.more) { MoreView() }.tabItem { Label("More", systemImage: "square.grid.2x2.fill") }.tag(Tab.more)
         }
         .fullScreenCover(isPresented: $player.isPresented) { PlayerView() }
         .onOpenURL { url in
@@ -34,10 +34,30 @@ struct RootView: View {
             Button("OK") {}
         } message: { Text(installError ?? "") }
     }
+}
 
-    private func page(@ViewBuilder _ content: () -> some View) -> some View {
-        NavigationStack {
-            content()
+/// One tab with its own navigation stack.
+private struct Page<Content: View>: View {
+    @State private var path: NavigationPath
+    private let content: Content
+
+    init(_ tab: RootView.Tab, @ViewBuilder _ content: () -> Content) {
+        var p = NavigationPath()
+        #if DEBUG
+        // scripts/smoke.sh opens screens this way to photograph them.
+        let env = ProcessInfo.processInfo.environment
+        if env["HARBOR_TAB"] == tab.rawValue, let open = env["HARBOR_OPEN"], !open.isEmpty {
+            if let r = Route(rawValue: open) { p.append(r) }
+            else { p.append(Meta(id: open, type: env["HARBOR_TYPE"] ?? "movie", name: "")) }
+        }
+        #endif
+        _path = State(initialValue: p)
+        self.content = content()
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            content
                 .navigationDestination(for: Meta.self) { DetailView(preview: $0) }
                 .navigationDestination(for: CatalogRef.self) { CatalogView(ref: $0) }
                 .navigationDestination(for: Route.self) { r in

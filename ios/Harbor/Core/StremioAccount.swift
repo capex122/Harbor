@@ -77,7 +77,7 @@ final class StremioAccount {
         let type = o["type"] as? String ?? "movie"
         let modified: Date
         if let s = o["_mtime"] as? String { modified = ISODate.parse(s) ?? .distantPast }
-        else if let n = o["_mtime"] as? Double { modified = Date(timeIntervalSince1970: n / 1000) }
+        else if let n = o["_mtime"] as? NSNumber { modified = Date(timeIntervalSince1970: n.doubleValue / 1000) }
         else { modified = .distantPast }
         var e = LibraryEntry(id: id, type: type, name: name)
         e.poster = o["poster"] as? String
@@ -88,8 +88,8 @@ final class StremioAccount {
         e.saved = !removed && !temp
         if removed && !temp { return e }
         guard let state = o["state"] as? [String: Any] else { return e }
-        let offset = (state["timeOffset"] as? Double ?? 0) / 1000
-        let duration = (state["duration"] as? Double ?? 0) / 1000
+        let offset = ((state["timeOffset"] as? NSNumber)?.doubleValue ?? 0) / 1000
+        let duration = ((state["duration"] as? NSNumber)?.doubleValue ?? 0) / 1000
         let video = (state["video_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (type == "movie" ? id : nil)
         e.videoId = video
         let parts = video?.split(separator: ":").map(String.init) ?? []

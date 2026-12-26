@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: |
-          sudo sed -i 's#azure.archive.ubuntu.com#archive.ubuntu.com#g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/*
+          sudo sed -i -E 's#azure\.(archive|ports)\.ubuntu\.com#\1.ubuntu.com#g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg
           bash scripts/make-clips.sh "$RUNNER_TEMP/clips"

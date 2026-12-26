@@ -9,6 +9,16 @@ struct Book: Codable, Hashable, Identifiable, Sendable {
     var summary: String?
     var cover: URL?
     var epub: URL?
+    var altTitle: String?
+    var year: Int?
+    var status: String?
+    var genres: [String]?
+    var originalLanguage: String?
+    var chapters: Int?
+    var volumes: Int?
+    var score: Double?
+    /// Search order of the source stays; these only sort and filter what is loaded.
+    var trending: Double?
 
     static func route(_ provider: String, _ item: String) -> String { "source:\(HTTP.encode(provider)):\(HTTP.encode(item))" }
     /// Provider and item behind the id.
@@ -35,10 +45,14 @@ struct BookSource: Hashable, Sendable {
 
     private struct Row: Decodable {
         var sourceItemId: String; var title: String; var authors: [String]?; var description: String?; var cover: String?
+        var altTitle: String?; var year: Int?; var status: String?; var genres: [String]?; var originalLanguage: String?
+        var chapters: Int?; var volumes: Int?; var score: Double?; var trendingScore: Double?
     }
     private func book(_ r: Row) -> Book {
         Book(id: Book.route(record.bookProvider, r.sourceItemId), title: r.title, author: (r.authors ?? []).joined(separator: ", "),
-             summary: r.description.flatMap { $0.isEmpty ? nil : $0 }, cover: r.cover.flatMap(URL.init(string:)))
+             summary: r.description.flatMap { $0.isEmpty ? nil : $0 }, cover: r.cover.flatMap(URL.init(string:)),
+             altTitle: r.altTitle, year: r.year, status: r.status, genres: r.genres, originalLanguage: r.originalLanguage,
+             chapters: r.chapters, volumes: r.volumes, score: r.score, trending: r.trendingScore)
     }
     func browse(search: String, page: Int) async throws -> (books: [Book], more: Bool) {
         let offset = (page - 1) * MangaSource.pageSize
@@ -124,6 +138,19 @@ struct BookPlace: Codable, Hashable, Sendable {
     var line: Int?
 }
 
+/// EBookBookmark in src/lib/ebook/reader-state.ts.
+struct BookMark: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var bookId: String
+    var chapterId: String
+    var chapterTitle: String
+    var chapterLabel: String?
+    var volumeLabel: String?
+    var line: Int
+    var preview: String
+    var createdAt: Double
+}
+
 @MainActor @Observable
 final class BookShelf {
     static let shared = BookShelf()
@@ -131,28 +158,87 @@ final class BookShelf {
     private(set) var places: [String: BookPlace] = [:]
     /// Which book a downloaded file is, by file name.
     private(set) var downloads: [String: Book] = [:]
-    private struct Saved: Codable { var saved: [String: Book]; var places: [String: BookPlace]; var downloads: [String: Book]? }
+    /// The heart; `saved` is the shelf.
+    private(set) var favorites: [String: Book] = [:]
+    private(set) var marks: [String: [BookMark]] = [:]
+    /// Bookmarks removed here whose removal the account has not seen yet.
+    private(set) var unmarked: [String: Set<String>] = [:]
+    /// Books that were opened here, so a reading place has a title and a cover without being on the shelf.
+    private(set) var opened: [String: Book] = [:]
+    /// Taken off the Continue row; a later reading brings the book back.
+    private(set) var hidden: [String: Double] = [:]
+    private struct Saved: Codable {
+        var saved: [String: Book]; var places: [String: BookPlace]; var downloads: [String: Book]?
+        var favorites: [String: Book]?; var marks: [String: [BookMark]]?; var unmarked: [String: Set<String>]?
+        var opened: [String: Book]?; var hidden: [String: Double]?
+    }
     @ObservationIgnored private let file: String
 
     init(file: String = "books.json") {
         self.file = file
-        if let s = Files.load(Saved.self, file) { saved = s.saved; places = s.places; downloads = s.downloads ?? [:] }
+        if let s = Files.load(Saved.self, file) { saved = s.saved; places = s.places; downloads = s.downloads ?? [:]; take(s) }
     }
-    private func save() { Files.save(Saved(saved: saved, places: places, downloads: downloads), file) }
+    private func take(_ s: Saved?) { favorites = s?.favorites ?? [:]; marks = s?.marks ?? [:]; unmarked = s?.unmarked ?? [:]; opened = s?.opened ?? [:]; hidden = s?.hidden ?? [:] }
+    private func all(downloads d: [String: Book]?) -> Saved {
+        Saved(saved: saved, places: places, downloads: d, favorites: favorites, marks: marks, unmarked: unmarked, opened: opened, hidden: hidden)
+    }
+    private func save() { Files.save(all(downloads: downloads), file) }
     /// Downloaded files stay, they belong to the phone.
     func swap(from old: String, to new: String) {
-        Files.save(Saved(saved: saved, places: places, downloads: nil), old + "-" + file)
+        Files.save(all(downloads: nil), old + "-" + file)
         let s = Files.load(Saved.self, new + "-" + file)
         saved = s?.saved ?? [:]
         places = s?.places ?? [:]
+        take(s)
         save()
     }
     var books: [Book] { saved.values.sorted { (places[$0.id]?.updatedAt ?? 0, $1.title) > (places[$1.id]?.updatedAt ?? 0, $0.title) } }
 
+    /// Books with a reading place, the latest first.
+    var current: [(book: Book, place: BookPlace)] {
+        places.compactMap { id, p in
+            guard p.updatedAt > hidden[id] ?? 0, let b = saved[id] ?? favorites[id] ?? opened[id] ?? downloads.values.first(where: { $0.id == id }) else { return nil }
+            return (b, p)
+        }.sorted { $0.place.updatedAt > $1.place.updatedAt }
+    }
+    func opening(_ b: Book) { opened[b.id] = b; save() }
+    func hide(_ id: String) { hidden[id] = places[id]?.updatedAt; save() }
     func toggle(_ b: Book) {
         saved[b.id] = saved[b.id] == nil ? b : nil
         save()
         HarborSync.shared.edited(.ebooks, "0:" + b.id)
+    }
+    var loved: [Book] { favorites.values.sorted { $0.title < $1.title } }
+    func toggleFavorite(_ b: Book) {
+        favorites[b.id] = favorites[b.id] == nil ? b : nil
+        save()
+        HarborSync.shared.edited(.ebooks, "1:" + b.id)
+    }
+    /// One bookmark for each place, the newest first (addEBookBookmark in src/lib/ebook/reader-state.ts).
+    func mark(_ book: String, _ c: BookChapter, line: Int, preview: String) {
+        let now = (Date().timeIntervalSince1970 * 1000).rounded()
+        let gone = (marks[book] ?? []).filter { $0.chapterId == c.id && $0.line == line }.map(\.id)
+        let new = BookMark(id: "bm" + String(Int(now), radix: 36), bookId: book, chapterId: c.id, chapterTitle: c.title, volumeLabel: c.volume, line: line,
+                           preview: String(preview.prefix(180)), createdAt: now)
+        marks[book] = Array(([new] + (marks[book] ?? []).filter { !gone.contains($0.id) }).prefix(300))
+        unmarked[book, default: []].formUnion(gone)
+        save()
+        HarborSync.shared.edited(.ebookreader, book)
+    }
+    func unmark(_ m: BookMark) {
+        marks[m.bookId]?.removeAll { $0.id == m.id }
+        unmarked[m.bookId, default: []].insert(m.id)
+        save()
+        HarborSync.shared.edited(.ebookreader, m.bookId)
+    }
+    func adopt(marks m: [String: [BookMark]]) {
+        for (id, list) in m { marks[id] = list; unmarked[id] = nil }
+        save()
+    }
+    func adopt(favorites f: [Book], removed: Set<String>) {
+        for x in f { var x = x; x.cover = x.cover ?? favorites[x.id]?.cover; favorites[x.id] = x }
+        removed.forEach { favorites[$0] = nil }
+        save()
     }
     func downloaded(_ b: Book, as name: String) { downloads[name] = b; save() }
     func record(_ book: String, _ c: BookChapter, index: Int, of total: Int, fraction: Double, line: Int? = nil) {
@@ -181,7 +267,7 @@ enum Gutendex {
     private struct Page: Decodable { var next: String?; var results: LossyArray<Row> }
     private struct Row: Decodable {
         struct Author: Decodable { var name: String }
-        var id: Int; var title: String; var authors: [Author]?; var formats: [String: String]?; var summaries: [String]?
+        var id: Int; var title: String; var authors: [Author]?; var formats: [String: String]?; var summaries: [String]?; var subjects: [String]?; var languages: [String]?
     }
     static func books(search: String = "", page: Int = 1) async throws -> (books: [Book], more: Bool) {
         let q = search.trimmingCharacters(in: .whitespaces)
@@ -192,9 +278,16 @@ enum Gutendex {
             guard let epub = r.formats?.first(where: { $0.key.hasPrefix("application/epub+zip") })?.value else { return nil }
             let cover = r.formats?.first { $0.key.hasPrefix("image/jpeg") }?.value
             return Book(id: Book.route(provider, String(r.id)), title: r.title, author: (r.authors ?? []).map { flip($0.name) }.joined(separator: ", "),
-                        summary: r.summaries?.first, cover: cover.flatMap(URL.init(string:)), epub: URL(string: epub))
+                        summary: r.summaries?.first, cover: cover.flatMap(URL.init(string:)), epub: URL(string: epub),
+                        genres: genres(r.subjects ?? []), originalLanguage: r.languages?.first)
         }
         return (books, p.next != nil)
+    }
+    /// "Horror tales -- Fiction" and the like, without repeats.
+    static func genres(_ subjects: [String]) -> [String] {
+        var out: [String] = []
+        for s in subjects { if let g = s.components(separatedBy: " -- ").first, g.count < 28, !out.contains(g) { out.append(g) } }
+        return Array(out.prefix(6))
     }
     static func epub(_ item: String) async throws -> URL {
         guard Int(item) != nil, let u = URL(string: "https://gutendex.com/books/\(item)") else { throw URLError(.badURL) }

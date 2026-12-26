@@ -1,29 +1,84 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// A title together with the source that can open it.
+struct MangaRef: Hashable, Identifiable {
+    var source: MangaSource
+    var manga: Manga
+    var id: String { manga.key }
+    @MainActor init?(id: String, home: String?, title: String, cover: String?) {
+        guard let p = MangaID.split(id, home), let s = MangaSource.find(p.source) else { return nil }
+        self.init(s, Manga(id: p.id, source: p.source, title: title, cover: cover))
+    }
+    init(_ s: MangaSource, _ m: Manga) { source = s; manga = m }
+    var card: ReadingTitle {
+        ReadingTitle(id: manga.id, title: manga.title, author: manga.author, text: manga.summary, cover: manga.cover.flatMap(URL.init(string:)), headers: source.headers,
+                     facts: [manga.year.map(String.init), manga.status?.capitalized].compactMap { $0 })
+    }
+}
+
+extension Manga {
+    var isOngoing: Bool { ["ongoing", "releasing", "publishing"].contains(status?.lowercased() ?? "") }
+}
+extension MangaProgress {
+    var share: Double { completed == true ? 1 : totalPages > 0 ? Double(page) / Double(totalPages) : 0 }
+}
+
 struct MangaHomeView: View {
+    enum Subpage: String { case collections, library, search, sources }
+    enum Status: String, CaseIterable { case all = "All", completed = "Completed", ongoing = "Ongoing" }
+    enum Order: String, CaseIterable { case popular = "Popular", name = "Name", year = "Newest" }
     @State private var store = SourceStore.shared
     @State private var shelf = MangaShelf.shared
     @State private var server = Suwayomi.saved
     @State private var library: [Manga] = []
     @State private var remote: [MangaSource] = []
-    @State private var files: [URL] = []
-    @State private var error: String?
+    @State private var serverError: String?
+    @State private var popular = Feed<Manga>()
+    @State private var browse = Feed<Manga>()
     @State private var connecting = false
     @State private var importing = false
     @State private var query = ""
+    @State private var status = Status.all
+    @State private var order = Order.popular
+    @State private var shown: MangaRef?
+    @State private var page: Subpage?
+    @AppStorage("manga.source") private var sourceId = ""
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var sources: [MangaSource] { store.on(.manga).map(MangaSource.script) + remote }
+    private var source: MangaSource? { sources.first { $0.id == sourceId } ?? sources.first }
 
     var body: some View {
-        List {
-            if !query.isEmpty { SourceSearch(query: query, sources: sources) } else { home }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 30) {
+                if let source { filled(source) } else { start }
+            }
+            .padding(.bottom, 30)
         }
-        .harborList()
+        .scrollDismissesKeyboard(.immediately)
+        .background(Theme.canvas)
         .navigationTitle("Manga").navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search all sources")
+        .toolbar {
+            Button("Search all sources", systemImage: "magnifyingglass") { page = .search }.disabled(sources.isEmpty)
+            Menu("Sources", systemImage: "square.stack.3d.up") {
+                Button("Manage sources", systemImage: "square.stack.3d.up") { page = .sources }
+                Button("Import CBZ files", systemImage: "square.and.arrow.down") { importing = true }
+                if server == nil { Button("Connect a Suwayomi server", systemImage: "server.rack") { connecting = true } }
+                else { Button("Disconnect Suwayomi", systemImage: "server.rack", role: .destructive) { Suwayomi.save(nil); server = nil; library = []; remote = [] } }
+            }
+        }
+        .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
+        .navigationDestination(item: $page) { p in
+            switch p {
+            case .collections: if let source { MangaCollections(source: source, sources: sources) }
+            case .library: MangaLibraryView()
+            case .search: MangaSearchView(sources: sources)
+            case .sources: SourcesManager(media: .manga)
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "cbz") ?? .zip, .zip], allowsMultipleSelection: true) {
-            if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Comics"); refreshFiles() }
+            if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Comics"); page = .library }
         }
         .sheet(isPresented: $connecting) {
             ServerForm(title: "Suwayomi", placeholder: "http://192.168.1.20:4567", needsLogin: false) { base, user, pass in
@@ -33,131 +88,240 @@ struct MangaHomeView: View {
                 server = s
             }
         }
-        .task(id: server?.base) {
-            refreshFiles()
-            guard let server else { return }
-            do {
-                error = nil
-                remote = try await server.sources()
-                library = try await server.library()
-            } catch { self.error = error.localizedDescription }
+        .task(id: server?.base) { await reach() }
+        .task(id: source) {
+            guard let s = source else { return }
+            await popular.start(s.id) { try await s.browse(search: "", page: $0) }
+        }
+        .task(id: [source?.id ?? "", query]) {
+            guard let s = source else { return }
+            let q = query.trimmingCharacters(in: .whitespaces)
+            if !q.isEmpty { try? await Task.sleep(for: .milliseconds(600)) }
+            if !Task.isCancelled { await browse.start(s.id + "|" + q) { try await s.browse(search: q, page: $0) } }
+        }
+    }
+    private func reach() async {
+        guard let server else { return }
+        do {
+            serverError = nil
+            remote = try await server.sources()
+            library = try await server.library()
+        } catch { if !Task.isCancelled { serverError = error.localizedDescription } }
+    }
+
+    @ViewBuilder private func filled(_ s: MangaSource) -> some View {
+        VStack(spacing: 14) {
+            ReadingHero(items: popular.items.filter { $0.cover != nil }.prefix(5).map { MangaRef(s, $0).card }, style: .manga,
+                        isFavorite: { shelf.favorites[$0.id] != nil },
+                        favorite: { t in if let m = popular.items.first(where: { $0.id == t.id }) { shelf.toggleFavorite(m) } },
+                        open: { t in shown = popular.items.first { $0.id == t.id }.map { MangaRef(s, $0) } })
+            entries(s).padding(.horizontal)
+        }
+        shared
+        if !popular.items.isEmpty {
+            Rail(title: "Popular Manga", subtitle: "Most read right now", items: Array(popular.items.prefix(20))) { m in card(MangaRef(s, m), Sizes.poster(sizeClass)) }
+        } else if let e = popular.error { SourceProblem(text: e) { await popular.load() }.padding(.horizontal) }
+        browseSection(s)
+    }
+    /// What the user has, whichever source is chosen.
+    @ViewBuilder private var shared: some View {
+        if let serverError { SourceProblem(text: serverError) { await reach() }.padding(.horizontal) }
+        if !shelf.current.isEmpty {
+            Rail(title: "Continue reading", items: shelf.current.prefix(20).map { ProgressItem(place: $0) }) { i in
+                let ref = MangaRef(id: i.id, home: i.place.sourceId, title: i.place.title, cover: i.place.cover)
+                Button { shown = ref } label: {
+                    ContinueCard(item: ref?.card ?? ReadingTitle(id: i.id, title: i.place.title, cover: i.place.cover.flatMap(URL.init(string:))),
+                                 label: ref == nil ? "Its source is not installed here" : i.place.completed == true ? "\(i.place.chapterLabel) · Chapter read" : "\(i.place.chapterLabel) · page \(i.place.page)/\(i.place.totalPages)",
+                                 value: i.place.share)
+                }
+                .buttonStyle(.plain).disabled(ref == nil).opacity(ref == nil ? 0.6 : 1)
+                .contextMenu { Button("Remove from this row", systemImage: "xmark") { shelf.hide(i.id) } }
+            }
+        }
+        if !library.isEmpty, let server {
+            Rail(title: "Your Suwayomi library", items: library) { m in card(MangaRef(.server(server, id: "", name: "Suwayomi", lang: ""), m), Sizes.poster(sizeClass)) }
+        }
+    }
+    private struct ProgressItem: Identifiable { var place: MangaProgress; var id: String { place.id } }
+
+    private func card(_ r: MangaRef, _ width: CGFloat) -> some View {
+        Button { shown = r } label: { MangaCard(ref: r, width: width) }.buttonStyle(.plain)
+    }
+    private func entries(_ s: MangaSource) -> some View {
+        let layout = sizeClass == .regular ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 10))
+        let count = shelf.favorites.count
+        return layout {
+            Button { page = .collections } label: {
+                EntryCard(title: "Collections", subtitle: "Most popular, critically acclaimed, award winners and more",
+                          covers: popular.items.dropFirst(5).compactMap { $0.cover.flatMap(URL.init(string:)) }.prefix(3).map { $0 }, headers: s.headers)
+            }
+            Button { page = .library } label: {
+                EntryCard(title: "Library", subtitle: count == 0 ? "Your favorites, and comics on this device" : "\(count) favorites",
+                          covers: shelf.loved.compactMap { $0.cover.flatMap(URL.init(string:)) }.prefix(3).map { $0 }, icon: "heart")
+            }
+        }
+        .buttonStyle(.plain)
+    }
+    private func browseSection(_ s: MangaSource) -> some View {
+        var list = browse.items.filter { m in
+            switch status { case .all: true; case .ongoing: m.isOngoing; case .completed: ["completed", "finished"].contains(m.status?.lowercased() ?? "") }
+        }
+        if order == .name { list.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
+        if order == .year { list.sort { $0.year ?? 0 > $1.year ?? 0 } }
+        return VStack(alignment: .leading, spacing: 12) {
+            RailTitle(title: "Browse manga").padding(.horizontal)
+            SearchLine(prompt: "Search \(s.name)", text: $query).padding(.horizontal)
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ChoiceMenu(title: "Source", options: sources.map { ($0.id, $0.lang.isEmpty ? $0.name : "\($0.name) (\($0.lang.uppercased()))") }, value: Binding { s.id } set: { sourceId = $0 })
+                    ChoiceMenu(title: "Status", options: Status.allCases.map { ($0, $0.rawValue) }, value: $status)
+                    ChoiceMenu(title: "Sort", options: Order.allCases.map { ($0, $0.rawValue) }, value: $order)
+                }
+                .padding(.horizontal)
+            }
+            .scrollIndicators(.hidden)
+            CoverGrid(items: list, end: { Task { await browse.load() } }) { m, w in card(MangaRef(s, m), w) }
+            FeedFooter(feed: browse, isEmpty: list.isEmpty)
         }
     }
 
-    @ViewBuilder private var home: some View {
-        if !shelf.progress.isEmpty {
-            Section("Continue reading") {
-                ForEach(shelf.recent.prefix(6), id: \.id) { p in
-                    MangaLink(id: p.id, source: p.sourceId, title: p.title, cover: p.cover, note: p.chapterLabel)
+    /// Shown until there is a source, as on the desktop.
+    @ViewBuilder private var start: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.clear.overlay(alignment: .trailing) { Image("manga-hero").resizable().aspectRatio(contentMode: .fill).frame(height: 420, alignment: .trailing) }.clipped()
+            LinearGradient(colors: [Theme.canvas.opacity(0.2), Theme.canvas.opacity(0.7), Theme.canvas], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Manga").font(.caption.weight(.semibold)).textCase(.uppercase).kerning(1.6).foregroundStyle(Theme.accent)
+                Text("Enable manga sources").font(.system(.title, design: .serif).weight(.medium))
+                Text("Works with the same sources as Harbor on the desktop: Harbor and Mangayomi repositories, website configs and Suwayomi. Harbor itself comes without any. Sign in to your Harbor account in Settings to bring yours along.")
+                    .font(.subheadline).foregroundStyle(Theme.muted)
+                Wrap(spacing: 10) {
+                    Button { page = .sources } label: { Label("Add sources", systemImage: "plus") }.buttonStyle(PillButton(kind: .main))
+                    Button { page = .library } label: { Label("Library", systemImage: "books.vertical") }.buttonStyle(PillButton())
+                    if server == nil { Button { connecting = true } label: { Label("Connect Suwayomi", systemImage: "server.rack") }.buttonStyle(PillButton()) }
+                    else if serverError == nil { ProgressView().frame(height: 44) }
+                }
+                Text("Tachiyomi and Mihon sources are Android apps and need a Suwayomi server.").font(.caption).foregroundStyle(Theme.subtle)
+            }
+            .frame(maxWidth: 560, alignment: .leading).padding(.horizontal, sizeClass == .regular ? 40 : 16).padding(.bottom, 10)
+        }
+        .frame(height: 460)
+        shared
+    }
+}
+
+struct MangaCard: View {
+    var ref: MangaRef
+    var width: CGFloat
+    @State private var shelf = MangaShelf.shared
+    var body: some View {
+        CoverCard(item: ref.card, width: width, isBook: false, progress: shelf.progress[ref.manga.id].map { ($0.share, $0.share, $0.chapterLabel) })
+    }
+}
+
+/// Favorites, everything that was read, and comics on this device.
+private struct MangaLibraryView: View {
+    enum Part: String, CaseIterable { case favorites = "Favorites", history = "History", device = "On this device" }
+    @State private var shelf = MangaShelf.shared
+    @State private var part = Part.favorites
+    @State private var files: [URL] = []
+    @State private var importing = false
+    @State private var shown: MangaRef?
+    @State private var file: URL?
+    private struct Item: Identifiable { var id: String; var title: String; var cover: String?; var ref: MangaRef? }
+    private var items: [Item] {
+        part == .favorites
+            ? shelf.loved.map { Item(id: $0.id, title: $0.title, cover: $0.cover, ref: MangaRef(id: $0.id, home: $0.sourceId, title: $0.title, cover: $0.cover)) }
+            : shelf.recent.map { Item(id: $0.id, title: $0.title, cover: $0.cover, ref: MangaRef(id: $0.id, home: $0.sourceId, title: $0.title, cover: $0.cover)) }
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Picker("Show", selection: $part) { ForEach(Part.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).padding(.horizontal)
+                if part == .device {
+                    if files.isEmpty { EmptyNote(text: "CBZ files you import are kept here.").padding(.horizontal) }
+                    CoverGrid(items: files) { f, w in
+                        Button { file = f } label: { CoverCard(item: ReadingTitle(id: f.path, title: f.deletingPathExtension().lastPathComponent), width: w, isBook: false) }.buttonStyle(.plain)
+                            .contextMenu { Button("Delete the file", systemImage: "trash", role: .destructive) { try? FileManager.default.removeItem(at: f); refresh() } }
+                    }
+                    Button("Import CBZ files", systemImage: "square.and.arrow.down") { importing = true }.buttonStyle(PillButton()).frame(maxWidth: .infinity)
+                } else {
+                    let items = items
+                    if items.isEmpty { EmptyNote(text: part == .favorites ? "Titles you give a heart will appear here." : "What you read will appear here.").padding(.horizontal) }
+                    CoverGrid(items: items) { i, w in
+                        Button { shown = i.ref } label: {
+                            if let r = i.ref { MangaCard(ref: r, width: w) }
+                            else { CoverCard(item: ReadingTitle(id: i.id, title: i.title, author: "Source not installed", cover: i.cover.flatMap(URL.init(string:))), width: w, isBook: false).opacity(0.5) }
+                        }
+                        .buttonStyle(.plain).disabled(i.ref == nil)
+                    }
                 }
             }
-            .listRowBackground(Theme.surface)
+            .padding(.vertical)
         }
-        if !shelf.favorites.isEmpty {
-            Section("Favorites") {
-                ForEach(shelf.loved, id: \.id) { f in MangaLink(id: f.id, source: f.sourceId, title: f.title, cover: f.cover, note: nil) }
-            }
-            .listRowBackground(Theme.surface)
+        .background(Theme.canvas)
+        .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
+        .fullScreenCover(item: $file) { ComicFileView(file: $0) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "cbz") ?? .zip, .zip], allowsMultipleSelection: true) {
+            if case .success(let urls) = $0 { _ = Files.importPicked(urls, into: "Comics"); refresh() }
         }
-        Section {
-            ForEach(store.on(.manga), id: \.key) { r in
-                NavigationLink { MangaBrowseView(source: .script(r)) } label: { SourceLabel(name: r.name, icon: r.icon, lang: r.lang) }
-            }
-            NavigationLink { SourcesManager(media: .manga) } label: { Label("Add or manage sources", systemImage: "plus") }
-        } header: { Text("Sources") } footer: {
-            if store.on(.manga).isEmpty {
-                Text("Works with the same sources as Harbor on the desktop: Harbor and Mangayomi repositories, website configs and Suwayomi. Harbor itself comes without any. Sign in to your Harbor account in Settings to bring yours along.")
-            }
+        .onAppear {
+            refresh()
+            if shelf.favorites.isEmpty { part = files.isEmpty ? part : .device }
         }
-        .listRowBackground(Theme.surface)
-        if server != nil {
-            Section("Suwayomi server") {
-                if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.accent) }
-                ForEach(library, id: \.key) { m in MangaLink(manga: m) }
-                ForEach(remote) { s in NavigationLink { MangaBrowseView(source: s) } label: { SourceLabel(name: s.name, icon: nil, lang: s.lang) } }
-                if remote.isEmpty, error == nil { ProgressView() }
-                Button("Disconnect server", role: .destructive) { Suwayomi.save(nil); server = nil; library = []; remote = [] }
-            }
-            .listRowBackground(Theme.surface)
-        } else {
-            Section {
-                Button("Connect a Suwayomi server", systemImage: "server.rack") { connecting = true }
-            } footer: { Text("Optional. Needed for Tachiyomi and Mihon sources, which are Android apps and cannot run on an iPhone.") }
-                .listRowBackground(Theme.surface)
-        }
-        Section("On this device") {
-            ForEach(files, id: \.self) { f in
-                NavigationLink(f.deletingPathExtension().lastPathComponent) { ComicFileView(file: f) }
-                    .swipeActions { Button("Delete", role: .destructive) { try? FileManager.default.removeItem(at: f); refreshFiles() } }
-            }
-            Button("Import CBZ files", systemImage: "square.and.arrow.down") { importing = true }
-        }
-        .listRowBackground(Theme.surface)
     }
-    private func refreshFiles() { files = Files.list("Comics", extensions: ["cbz", "zip"]) }
+    private func refresh() { files = Files.list("Comics", extensions: ["cbz", "zip"]) }
 }
 
-/// Opens a title from a list, or says which source is missing.
-private struct MangaLink: View {
-    var manga: Manga?
-    var title: String
-    var note: String?
-    init(manga: Manga) { self.manga = manga; title = manga.title; note = manga.author }
-    init(id: String, source: String?, title: String, cover: String?, note: String?) {
-        self.title = title
-        self.note = note
-        manga = MangaID.split(id, source).map { Manga(id: $0.id, source: $0.source, title: title, cover: cover) }
-    }
+private struct MangaCollections: View {
+    struct Query: Hashable { var text: String }
+    var source: MangaSource
+    var sources: [MangaSource]
+    @State private var shown: MangaRef?
+    @State private var query: Query?
     var body: some View {
-        if let manga, let source = MangaSource.find(manga.source) {
-            NavigationLink { MangaView(source: source, manga: manga) } label: { MangaRow(title: title, note: note, cover: manga.cover, headers: source.headers) }
-        } else {
-            MangaRow(title: title, note: "Its source is not installed on this device", cover: manga?.cover, headers: [:]).opacity(0.6)
-        }
-    }
-}
-
-struct SourceLabel: View {
-    var name: String
-    var icon: String?
-    var lang: String?
-    var body: some View {
-        HStack(spacing: 10) {
-            RemoteImage(icon, side: 26, placeholder: "square.stack").frame(width: 26, height: 26).clipShape(.rect(cornerRadius: 6))
-            Text(name).lineLimit(1)
-            Spacer(minLength: 8)
-            if let lang, !lang.isEmpty { Text(lang.uppercased()).font(.caption).foregroundStyle(Theme.muted) }
-        }
+        CollectionsView<Manga>(collections: ReadingCollection.manga, isBook: false,
+                               find: { t in ReadingCollection.match(t, in: (try? await source.browse(search: t, page: 1).items) ?? []) { $0.title } },
+                               title: { MangaRef(source, $0).card }, open: { shown = MangaRef(source, $0) }, search: { query = Query(text: $0) })
+            .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
+            .navigationDestination(item: $query) { MangaSearchView(sources: sources, query: $0.text) }
     }
 }
 
 /// Asks every source at once and shows each answer as it arrives.
-private struct SourceSearch: View {
-    var query: String
+struct MangaSearchView: View {
     var sources: [MangaSource]
+    @State var query = ""
     @State private var found: [(source: MangaSource, items: [Manga])] = []
     @State private var waiting = 0
+    @State private var shown: MangaRef?
+    @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
-        Group {
-            ForEach(found, id: \.source.id) { f in
-                Section(f.source.name) {
-                    ForEach(f.items.prefix(5), id: \.key) { m in
-                        NavigationLink { MangaView(source: f.source, manga: m) } label: { MangaRow(title: m.title, note: m.author, cover: m.cover, headers: f.source.headers) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 26) {
+                SearchLine(prompt: "Search all sources", text: $query).padding(.horizontal)
+                ForEach(found, id: \.source.id) { f in
+                    Rail(title: f.source.name, items: f.items) { m in
+                        Button { shown = MangaRef(f.source, m) } label: { MangaCard(ref: MangaRef(f.source, m), width: Sizes.poster(sizeClass)) }.buttonStyle(.plain)
                     }
-                    if f.items.count > 5 { NavigationLink("More from \(f.source.name)") { MangaBrowseView(source: f.source, query: query) } }
                 }
-                .listRowBackground(Theme.surface)
+                if waiting > 0 { HStack { ProgressView(); Text("Asking \(waiting) more").foregroundStyle(Theme.muted) }.padding(.horizontal) }
+                else if found.isEmpty, !query.isEmpty { EmptyNote(text: "Nothing was found.").padding(.horizontal) }
             }
-            if waiting > 0 { HStack { ProgressView(); Text("Asking \(waiting) more").foregroundStyle(Theme.muted) }.listRowBackground(Color.clear) }
-            else if sources.isEmpty { Text("Add a source first.").foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
-            else if found.isEmpty { Text("Nothing was found.").foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
+            .padding(.vertical)
         }
+        .background(Theme.canvas)
+        .navigationTitle("Search manga").navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
         .task(id: query) {
-            waiting = sources.count
             found = []
+            waiting = 0
+            let query = query.trimmingCharacters(in: .whitespaces)
+            guard !query.isEmpty else { return }
+            waiting = sources.count
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
-            let query = query
             // A few at a time: each running source costs memory and processor time.
             await withTaskGroup(of: (MangaSource, [Manga]).self) { group in
                 var rest = sources[...]
@@ -177,122 +341,26 @@ private struct SourceSearch: View {
     }
 }
 
-/// Address and login for a server the user runs. Nothing is saved until the server has answered.
-struct ServerForm: View {
-    var title: String
-    var placeholder: String
-    var needsLogin: Bool
-    var connect: @MainActor (String, String, String) async throws -> Void
-    @State private var base = ""
-    @State private var user = ""
-    @State private var pass = ""
-    @State private var error: String?
-    @State private var busy = false
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            Form {
-                TextField(placeholder, text: $base).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField(needsLogin ? "Username" : "Username (if set)", text: $user).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField(needsLogin ? "Password" : "Password (if set)", text: $pass)
-                if let error { Text(error).foregroundStyle(Theme.accent) }
-            }
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(busy ? "Connecting" : "Connect") {
-                        busy = true
-                        error = nil
-                        var b = base.trimmingCharacters(in: .whitespaces)
-                        if !b.lowercased().hasPrefix("http") { b = "http://" + b }
-                        while b.hasSuffix("/") { b.removeLast() }
-                        Task {
-                            do { try await connect(b, user, pass); dismiss() } catch { self.error = error.localizedDescription }
-                            busy = false
-                        }
-                    }
-                    .disabled(busy || base.isEmpty || (needsLogin && user.isEmpty))
-                }
-            }
-        }
-    }
-}
-
-private struct MangaRow: View {
-    var title: String
-    var note: String?
-    var cover: String?
-    var headers: [String: String]
-    var body: some View {
-        HStack(spacing: 12) {
-            RemoteImage(url: cover.flatMap(URL.init(string:)), side: 72, headers: headers, placeholder: "book").frame(width: 48, height: 72).clipShape(.rect(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                if let note { Text(note).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
-            }
-        }
-    }
-}
-
-struct MangaBrowseView: View {
-    var source: MangaSource
-    @State var query = ""
-    @State private var items: [Manga] = []
-    @State private var page = 0
-    @State private var more = true
-    @State private var isLoading = false
-    @State private var error: String?
-    var body: some View {
-        List {
-            ForEach(items, id: \.key) { m in
-                NavigationLink { MangaView(source: source, manga: m) } label: { MangaRow(title: m.title, note: m.author, cover: m.cover, headers: source.headers) }
-                    .listRowBackground(Theme.surface)
-                    .onAppear { if m.key == items.last?.key { Task { await load() } } }
-            }
-            if let error { SourceProblem(text: error) { await load() }.listRowBackground(Color.clear) }
-            else if isLoading { ProgressView().listRowBackground(Color.clear) }
-            else if items.isEmpty { Text("Nothing was found.").foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
-        }
-        .harborList()
-        .navigationTitle(source.name).navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query)
-        .task(id: query) {
-            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
-            guard !Task.isCancelled else { return }
-            items = []; page = 0; more = true; isLoading = false
-            await load()
-        }
-    }
-    private func load() async {
-        guard !isLoading, more else { return }
-        isLoading = true
-        error = nil
-        let q = query
-        do {
-            let r = try await source.browse(search: q, page: page + 1)
-            guard q == query else { return }
-            page += 1
-            let known = Set(items.map(\.key))
-            let new = r.items.filter { !known.contains($0.key) }
-            items += new
-            // Some sources answer every page with the first one.
-            more = r.more && !new.isEmpty
-        } catch { if q == query, !Task.isCancelled { self.error = error.localizedDescription } }
-        isLoading = false
-    }
-}
-
 struct MangaView: View {
     var source: MangaSource
     @State var manga: Manga
     @State private var shelf = MangaShelf.shared
     @State private var chapters: [MangaChapter] = []
+    @State private var isLoading = true
     @State private var error: String?
-    @State private var open: MangaChapter?
+    @State private var group = ""
+    @State private var similar: [Manga] = []
+    @State private var open: Opening?
+    @State private var shown: MangaRef?
+    @State private var searching = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private struct Opening: Identifiable { var chapter: MangaChapter; var page: Int; var isPrivate: Bool; var id: String { chapter.id } }
 
     private var place: MangaProgress? { shelf.progress[manga.id] }
     private func isRead(_ c: MangaChapter) -> Bool { c.isRead || shelf.read[manga.id]?.contains(c.id) == true }
+    private var groups: [String] { Array(Set(chapters.compactMap(\.group).filter { !$0.isEmpty })).sorted() }
+    /// Newest first, of the chosen translators.
+    private var visible: [MangaChapter] { group.isEmpty ? chapters : chapters.filter { $0.group == group } }
     /// The chapter the user is in, or the one after it when it is finished.
     private var next: MangaChapter? {
         if let place, let i = chapters.firstIndex(where: { $0.id == place.chapterId }) {
@@ -306,242 +374,110 @@ struct MangaView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                MangaRow(title: manga.title, note: manga.author, cover: manga.cover, headers: source.headers)
-                if let next {
-                    Button(start(next) > 0 ? "Continue \(next.title)" : "Read \(next.title)") { open = next }.buttonStyle(PrimaryButton())
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 28) {
+                DetailHeader(item: facts, altTitle: manga.altTitle, isOngoing: manga.isOngoing, status: manga.status?.capitalized, genres: Array((manga.genres ?? []).prefix(8)),
+                             isBook: false, empty: "No description yet.") { actions }
+                if let error { SourceProblem(text: error) { await load() }.padding(.horizontal) }
+                else if isLoading, chapters.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+                if !chapters.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if groups.count > 1 { ChoiceMenu(title: "Translated by", options: [("", "Everyone")] + groups.map { ($0, $0) }, value: $group).padding(.horizontal) }
+                        ChapterSection(chapters: visible.map { c in
+                            ChapterLine(id: c.id, number: c.number, title: c.title, note: [c.group, c.date.flatMap(Self.day)].compactMap { $0 }.joined(separator: " · "),
+                                        volume: c.volume, isRead: isRead(c), isHere: place?.chapterId == c.id && place?.completed != true)
+                        }, givenNewestFirst: true) { id in if let c = chapters.first(where: { $0.id == id }) { read(c) } }
+                    }
                 }
-                if let s = manga.summary, !s.isEmpty { Text(s).font(.subheadline).foregroundStyle(Theme.muted) }
-            }
-            .listRowBackground(Color.clear)
-            Section("Chapters") {
-                if let error { SourceProblem(text: error) { await load() } } else if chapters.isEmpty { ProgressView() }
-                ForEach(chapters) { c in
-                    Button { open = c } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(c.title).foregroundStyle(isRead(c) ? Theme.muted : Theme.ink)
-                                if let g = c.group { Text(g).font(.caption).foregroundStyle(Theme.muted) }
-                            }
-                            Spacer()
-                            if isRead(c) { Image(systemName: "checkmark").foregroundStyle(Theme.muted).accessibilityLabel("Read") }
-                        }
+                if !similar.isEmpty {
+                    Rail(title: "Recommended", items: similar) { m in
+                        Button { shown = MangaRef(source, m) } label: { MangaCard(ref: MangaRef(source, m), width: Sizes.poster(sizeClass)) }.buttonStyle(.plain)
                     }
                 }
             }
-            .listRowBackground(Theme.surface)
+            .padding(.bottom, 30)
         }
-        .harborList()
-        .navigationTitle(manga.title).navigationBarTitleDisplayMode(.inline)
+        .background(Theme.canvas)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button(shelf.favorites[manga.id] == nil ? "Add to favorites" : "Remove from favorites",
                    systemImage: shelf.favorites[manga.id] == nil ? "heart" : "heart.fill") { shelf.toggleFavorite(manga) }
         }
-        .fullScreenCover(item: $open, onDismiss: { if case .server = source { Task { await load() } } }) { c in
-            ChapterLoader(source: source, manga: manga, chapter: c, start: start(c))
+        .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
+        .navigationDestination(isPresented: $searching) { MangaSearchView(sources: MangaSource.all, query: manga.title) }
+        .fullScreenCover(item: $open, onDismiss: { if case .server = source { Task { await load() } } }) { o in
+            let order = Array(visible.contains(o.chapter) ? visible.reversed() : chapters.reversed())
+            MangaReader(title: manga.title, chapters: order.map { .init(id: $0.id, title: $0.title) }, index: order.firstIndex(of: o.chapter) ?? 0, start: o.page, isPrivate: o.isPrivate,
+                        load: { i in
+                            try await source.pages(order[i]).enumerated().map { ComicPage(id: $0.offset, source: .remote($0.element.url, $0.element.headers)) }
+                        }, turned: { i, p, total in
+                            MangaShelf.shared.record(manga, order[i], page: p, of: total)
+                            if case .server(let s, _, _, _) = source, let id = order[i].serverId { Task { await s.report(id, page: p, read: p >= total - 1) } }
+                        })
         }
         .task {
             if let full = try? await source.detail(manga) { manga = full }
             await load()
         }
+        .task {
+            guard similar.isEmpty, let list = try? await source.browse(search: "", page: 1).items else { return }
+            similar = Array(list.filter { $0.id != manga.id }.shuffled().prefix(15))
+        }
     }
+    private var facts: ReadingTitle {
+        var t = MangaRef(source, manga).card
+        t.facts = [source.name, manga.year.map(String.init), chapters.isEmpty ? nil : "\(chapters.count) chapters"].compactMap { $0 }
+        return t
+    }
+    private static func day(_ s: String) -> String? {
+        guard let d = try? Date(String(s.prefix(10)), strategy: .iso8601.year().month().day()) else { return nil }
+        return d.formatted(.dateTime.day().month(.abbreviated).year())
+    }
+    @ViewBuilder private var actions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !chapters.isEmpty {
+                Wrap(spacing: 10) {
+                    if let next {
+                        let p = start(next)
+                        Button { read(next) } label: { Label(place == nil ? "Read now" : p > 0 ? "Resume Ch. \(next.number ?? "") · p \(p + 1)" : "Read Ch. \(next.number ?? next.title)", systemImage: "book") }
+                            .buttonStyle(PillButton(kind: .main))
+                    }
+                    if place != nil, let first = chapters.last { Button("Start from the beginning") { open = Opening(chapter: first, page: 0, isPrivate: false) }.buttonStyle(PillButton()) }
+                    if let latest = chapters.first, latest.id != next?.id { Button("Read latest") { read(latest) }.buttonStyle(PillButton()) }
+                    Menu {
+                        if let c = next ?? chapters.last { Button("Read privately", systemImage: "eye.slash") { open = Opening(chapter: c, page: start(c), isPrivate: true) } }
+                        Button("Mark as completed", systemImage: "checkmark.circle") { shelf.finish(manga, chapters) }
+                        Button("Find on your sources", systemImage: "square.stack.3d.up") { searching = true }
+                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).background(.white.opacity(0.09), in: .circle) }
+                        .foregroundStyle(Theme.ink).accessibilityLabel("More")
+                }
+            }
+            if let place {
+                Text(place.completed == true ? "\(place.chapterLabel) · Read" : "\(place.chapterLabel) · page \(place.page) of \(place.totalPages)").font(.caption).foregroundStyle(Theme.accent)
+            }
+        }
+    }
+    private func read(_ c: MangaChapter) { open = Opening(chapter: c, page: start(c), isPrivate: false) }
     private func load() async {
+        isLoading = true
         do {
             error = nil
             chapters = try await source.chapters(manga)
             if chapters.isEmpty { error = "No chapters were found." }
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-    }
-}
-
-private struct ChapterLoader: View {
-    var source: MangaSource
-    var manga: Manga
-    var chapter: MangaChapter
-    var start: Int
-    @State private var pages: [ComicPage] = []
-    @State private var error: String?
-    var body: some View {
-        if pages.isEmpty {
-            LoadingCover(error: error).task {
-                do {
-                    let found = try await source.pages(chapter)
-                    pages = found.enumerated().map { .init(id: $0.offset, source: .remote($0.element.url, $0.element.headers)) }
-                    if pages.isEmpty { error = "This chapter has no pages." }
-                } catch { self.error = error.localizedDescription }
-            }
-        } else {
-            ComicReader(title: chapter.title, pages: pages, start: start) { p in
-                MangaShelf.shared.record(manga, chapter, page: p, of: pages.count)
-                if case .server(let s, _, _, _) = source, let id = chapter.serverId {
-                    Task { await s.report(id, page: p, read: p >= pages.count - 1) }
-                }
-            }
-        }
-    }
-}
-
-private struct LoadingCover: View {
-    var error: String?
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.ignoresSafeArea()
-            Group { if let error { Text(error).padding() } else { ProgressView() } }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).padding().frame(minWidth: 44, minHeight: 44)
-        }
+        isLoading = false
     }
 }
 
 private struct ComicFileView: View {
     var file: URL
-    @State private var pages: [ComicPage] = []
-    @State private var error: String?
     private var key: String { "comic.\(file.lastPathComponent)" }
     var body: some View {
-        Group {
-            if pages.isEmpty { if let error { Message(title: "Cannot open", icon: "exclamationmark.triangle", text: error) } else { ProgressView() } }
-            else { ComicReader(title: file.deletingPathExtension().lastPathComponent, pages: pages, start: UserDefaults.standard.integer(forKey: key)) { UserDefaults.standard.set($0, forKey: key) } }
-        }
-        .task {
-            do {
-                let file = file
-                let zip = try await Task.detached { try ZipArchive(url: file) }.value
-                pages = zip.images.enumerated().map { .init(id: $0.offset, source: .zip(zip, $0.element)) }
-                if pages.isEmpty { error = "There are no pictures in this file." }
-            } catch { self.error = error.localizedDescription }
-        }
-        .toolbar(error == nil ? .hidden : .visible, for: .navigationBar, .tabBar)
+        let title = file.deletingPathExtension().lastPathComponent
+        MangaReader(title: title, chapters: [.init(id: file.path, title: title)], index: 0, start: UserDefaults.standard.integer(forKey: key), load: { _ in
+            let file = file
+            let zip = try await Task.detached { try ZipArchive(url: file) }.value
+            return zip.images.enumerated().map { ComicPage(id: $0.offset, source: .zip(zip, $0.element)) }
+        }, turned: { _, p, total in UserDefaults.standard.set(p >= total - 1 ? 0 : p, forKey: key) })
     }
-}
-
-struct ComicPage: Identifiable {
-    enum Source { case remote(URL, [String: String]), zip(ZipArchive, ZipArchive.Entry) }
-    var id: Int
-    var source: Source
-    func image() async -> UIImage? {
-        switch source {
-        case .remote(let u, let h): return await ImageStore.shared.image(u, maxPixel: 2400, headers: h)
-        case .zip(let z, let e): return await Task.detached { (try? z.read(e)).flatMap { ImageStore.decode($0, maxPixel: 2400) } }.value
-        }
-    }
-}
-
-private struct ComicReader: View {
-    enum Mode: String, CaseIterable { case rtl = "Right to left", ltr = "Left to right", vertical = "Vertical" }
-    var title: String
-    var pages: [ComicPage]
-    var start: Int
-    var turned: (Int) -> Void
-    @AppStorage("comic.mode") private var mode = Mode.rtl
-    @State private var page: Int?
-    @State private var bars = true
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ZStack {
-            Color.black
-            ScrollView(mode == .vertical ? .vertical : .horizontal) {
-                if mode == .vertical {
-                    LazyVStack(spacing: 0) { ForEach(pages) { PageView(page: $0, zooms: false) } }.scrollTargetLayout()
-                } else {
-                    LazyHStack(spacing: 0) {
-                        ForEach(pages) { PageView(page: $0, zooms: true).containerRelativeFrame([.horizontal, .vertical]) }
-                    }
-                    .scrollTargetLayout()
-                }
-            }
-            .scrollTargetBehavior(PageOrFree(paged: mode != .vertical))
-            .scrollPosition(id: $page)
-            .scrollIndicators(.hidden)
-            .environment(\.layoutDirection, mode == .rtl ? .rightToLeft : .leftToRight)
-            .id(mode)
-            .onTapGesture { bars.toggle() }
-            if bars { overlay }
-        }
-        .ignoresSafeArea()
-        .statusBarHidden(!bars)
-        .persistentSystemOverlays(bars ? .automatic : .hidden)
-        .onAppear { page = min(max(0, start), pages.count - 1) }
-        .onChange(of: page) { _, p in if let p { turned(p) } }
-    }
-
-    private var overlay: some View {
-        VStack {
-            HStack {
-                Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).frame(width: 44, height: 44)
-                Text(title).font(.headline).lineLimit(1)
-                Spacer()
-                Menu("Reading mode", systemImage: "book.pages") { Picker("Reading mode", selection: $mode) { ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) } } }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
-            }
-            .padding(.horizontal, 8).background(.black.opacity(0.75))
-            Spacer()
-            Text("\((page ?? 0) + 1) of \(pages.count)").font(.footnote.monospacedDigit()).padding(8).background(.black.opacity(0.75), in: .capsule)
-        }
-        .foregroundStyle(.white)
-        .safeAreaPadding()
-    }
-    private struct PageOrFree: ScrollTargetBehavior {
-        var paged: Bool
-        func updateTarget(_ t: inout ScrollTarget, context: TargetContext) { if paged { PagingScrollTargetBehavior().updateTarget(&t, context: context) } }
-    }
-}
-
-private struct PageView: View {
-    var page: ComicPage
-    var zooms: Bool
-    @State private var image: UIImage?
-    @State private var ratio: CGFloat = 0.7
-    @State private var failed = false
-    var body: some View {
-        Group {
-            if let image { if zooms { ZoomImage(image: image) } else { Image(uiImage: image).resizable() } }
-            else if failed { Label("Page could not be loaded", systemImage: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }
-        .aspectRatio(zooms ? nil : ratio, contentMode: .fit)
-        .accessibilityLabel("Page \(page.id + 1)")
-        .task {
-            image = await page.image()
-            if let s = image?.size, s.height > 0 { ratio = s.width / s.height }
-            failed = image == nil && !Task.isCancelled
-        }
-        // A long chapter would otherwise hold every page in memory; the measured ratio keeps its place.
-        .onDisappear { image = nil }
-    }
-}
-
-private struct ZoomImage: UIViewRepresentable {
-    var image: UIImage
-    final class ScrollView: UIScrollView, UIScrollViewDelegate {
-        let picture = UIImageView()
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            delegate = self
-            maximumZoomScale = 4
-            showsVerticalScrollIndicator = false
-            showsHorizontalScrollIndicator = false
-            contentInsetAdjustmentBehavior = .never
-            picture.contentMode = .scaleAspectFit
-            addSubview(picture)
-            let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
-            tap.numberOfTapsRequired = 2
-            addGestureRecognizer(tap)
-        }
-        required init?(coder: NSCoder) { fatalError() }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            if zoomScale == 1, picture.frame.size != bounds.size { picture.frame = CGRect(origin: .zero, size: bounds.size); contentSize = bounds.size }
-        }
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
-        @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
-            if zoomScale > 1 { return setZoomScale(1, animated: true) }
-            let p = g.location(in: picture), s = CGSize(width: bounds.width / 2.5, height: bounds.height / 2.5)
-            zoom(to: CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height), animated: true)
-        }
-    }
-    func makeUIView(context: Context) -> ScrollView { ScrollView() }
-    func updateUIView(_ v: ScrollView, context: Context) { v.picture.image = image }
 }

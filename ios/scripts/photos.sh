@@ -8,7 +8,7 @@ mkdir -p "$out"
 limit() { perl -e 'alarm shift; exec @ARGV' 60 "$@"; }
 photo() {
   SIMCTL_CHILD_HARBOR_TAB=$2 SIMCTL_CHILD_HARBOR_OPEN=${3:-} SIMCTL_CHILD_HARBOR_TYPE=${4:-movie} SIMCTL_CHILD_HARBOR_QUERY=dune \
-    limit xcrun simctl launch "$udid" $id >/dev/null
+    SIMCTL_CHILD_HARBOR_PANEL=${6:-} SIMCTL_CHILD_HARBOR_MODE=${7:-} limit xcrun simctl launch "$udid" $id "${server[@]}" >/dev/null
   sleep ${5:-9}
   # The first start of a fresh simulator can stay black for long.
   for try in 1 2 3 4 5 6; do
@@ -24,9 +24,24 @@ photo() {
 books=$(xcrun simctl get_app_container "$udid" $id data)/Documents/Books
 mkdir -p "$books"
 python3 "$(dirname "$0")/demo-book.py" "$books/Demo.epub"
+server=()
+python3 "$(dirname "$0")/demo-manga.py" 4567 &
+demo=$!
+trap 'kill $demo' EXIT
 for screen in home search live library more; do photo $screen $screen; done
 for screen in manga books music calendar addons settings; do photo $screen more $screen; done
-photo reader more reader movie 40
+photo reader more reader movie 30
+photo reader-settings more reader movie 14 settings
+photo reader-voices more reader movie 14 voices
+photo reader-book more reader movie 14 "" book
+photo book-title more book movie 20
+server=(-suwayomi.base http://127.0.0.1:4567)
+photo manga-home more manga movie 14
+photo manga-title more manga-title movie 14
+photo manga-reader more manga-reader movie 14
+photo manga-reader-double more manga-reader movie 14 "" double
+photo manga-settings more manga-reader movie 14 settings
+server=()
 photo movie home tt1160419
 photo show home tt0903747 series
 export SIMCTL_CHILD_HARBOR_SCROLL=end

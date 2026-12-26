@@ -4,7 +4,7 @@ import sys, zipfile
 lines = ["The harbor was quiet before sunrise, and only the gulls were awake.",
          "Mara untied the small boat and listened to the water against the wood.",
          "Far out, a single light moved along the horizon. She counted to ten and it was gone.",
-         "Nobody in the village would believe her, so she decided to write it down."] * 4
+         "Nobody in the village would believe her, so she decided to write it down."] * 10
 page = "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>x</title></head><body><h1>The Light</h1>%s</body></html>"
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)

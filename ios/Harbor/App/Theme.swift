@@ -9,6 +9,9 @@ enum Theme {
     static let surface = Color(red: 0.1, green: 0.104, blue: 0.112)
     static let elevated = Color(red: 0.146, green: 0.151, blue: 0.158)
     static let ink = Color(red: 0.956, green: 0.961, blue: 0.969)
+    static let raised = Color(red: 0.192, green: 0.198, blue: 0.205)
+    static let subtle = Color(red: 0.553, green: 0.557, blue: 0.564)
+    static let edge = Color.white.opacity(0.09)
     static let muted = Color(red: 0.641, green: 0.645, blue: 0.652)
     static let accent = Color(red: 0.956, green: 0.636, blue: 0.359)
 }

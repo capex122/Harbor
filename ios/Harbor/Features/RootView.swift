@@ -8,7 +8,7 @@ struct RootView: View {
     @State private var player = PlayerController.shared
     @State private var pendingAddon: String?
     #if DEBUG
-    @State private var showsDemoBook = false
+    @State private var showsDemo = false
     #endif
     @State private var installError: String?
 
@@ -23,12 +23,12 @@ struct RootView: View {
         .fullScreenCover(isPresented: $player.isPresented) { PlayerView() }
         #if DEBUG
         .task {
-            guard Smoke.demoBook != nil else { return }
+            guard Smoke.demo != nil else { return }
             try? await Task.sleep(for: .seconds(1))
-            showsDemoBook = true
+            showsDemo = true
         }
-        .fullScreenCover(isPresented: $showsDemoBook) {
-            if let f = Smoke.demoBook { BookReader(target: .file(f, nil), listen: true) }
+        .fullScreenCover(isPresented: $showsDemo) {
+            DemoScreen()
         }
         #endif
         .onOpenURL { url in
@@ -59,7 +59,7 @@ private struct Page<Content: View>: View {
         #if DEBUG
         // scripts/smoke.sh opens screens this way to photograph them.
         let env = ProcessInfo.processInfo.environment
-        if env["HARBOR_TAB"] == tab.rawValue, let open = env["HARBOR_OPEN"], !open.isEmpty, open != "reader" {
+        if env["HARBOR_TAB"] == tab.rawValue, let open = env["HARBOR_OPEN"], !open.isEmpty, Smoke.demo == nil {
             if let r = Route(rawValue: open) { p.append(r) }
             else { p.append(Meta(id: open, type: env["HARBOR_TYPE"] ?? "movie", name: "")) }
         }

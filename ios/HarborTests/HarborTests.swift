@@ -255,17 +255,112 @@ final class HarborTests: XCTestCase {
     }
 
     @MainActor func testNarrationMovesThroughTheBook() async throws {
-        try XCTSkipIf(AVSpeechSynthesisVoice.speechVoices().isEmpty, "this machine has no voices")
         let book = ReadableBook(id: "test-narration", title: "T", load: { [] }, content: { c in .text(c.id == "a" ? ["One.", "Two."] : ["Three is a longer sentence that takes time."], images: []) })
         let n = Narrator.shared
         n.start(book, [BookChapter(id: "a", title: "A"), BookChapter(id: "b", title: "B")], chapter: 0, fraction: 0)
         let end = Date().addingTimeInterval(60)
         while n.chapter == 0, n.isActive, Date() < end { try await Task.sleep(for: .milliseconds(100)) }
+        if n.error != nil { throw XCTSkip("neither Microsoft's voices nor the phone's are here") }
         XCTAssertEqual(n.chapter, 1)
         n.pause()
         XCTAssertEqual(n.phase == .speaking, false)
         n.stop()
         XCTAssertFalse(n.isActive)
+    }
+
+    func testEdgeToken() {
+        XCTAssertEqual(EdgeSpeech.token(ticks: 133_000_000_000_000_000), "5BD0947A8162F1B3-DB68788A027F164C2A83875D4847D557278FA576018396943F1D28019433D6E7")
+    }
+
+    func testEdgeMessages() {
+        let head = Array("X-RequestId:1\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n".utf8)
+        XCTAssertEqual(EdgeSpeech.audio(in: Data([0, UInt8(head.count)] + head + [1, 2, 3])), Data([1, 2, 3]))
+        XCTAssertNil(EdgeSpeech.audio(in: Data([0, UInt8(head.count)] + head)))
+        XCTAssertNil(EdgeSpeech.audio(in: Data([9, 9, 1])))
+        let meta = #"{"Metadata":[{"Type":"WordBoundary","Data":{"Offset":15000000,"Duration":1,"text":{"Text":"a &amp; b","Length":5}}},{"Type":"SessionEnd","Data":{"Offset":1}}]}"#
+        XCTAssertEqual(EdgeSpeech.words(in: "Path:audio.metadata\r\n\r\n" + meta), [.init(text: "a & b", at: 1.5)])
+        let words = [("One", 0.1), ("two", 0.5), ("Two", 2.0), ("missing", 2.5), ("Three", 4.0)].map { EdgeSpeech.Word(text: $0.0, at: $0.1) }
+        let starts = EdgeSpeech.starts(["One two.", "Two.", "* * *", "Three."], words, duration: 6)
+        XCTAssertEqual(starts.map { ($0 * 100).rounded() }, [0, 195, 395, 395])
+        XCTAssertTrue(EdgeSpeech.ssml("a<b & 'c'\u{1}", voice: "en-US-AvaNeural'/>").contains("<voice name='en-US-AvaNeural'>"))
+        XCTAssertTrue(EdgeSpeech.ssml("a<b & 'c'\u{1}", voice: "x").contains(">a&lt;b &amp; &apos;c&apos; <"))
+    }
+
+    @MainActor func testNarrationBlocks() {
+        let long = String(repeating: "This is one sentence. ", count: 400)
+        let blocks = Narrator.blocks(["Title", "Short.", long, "End."])
+        XCTAssertEqual(blocks[0].lines, [0, 1])
+        XCTAssertTrue(blocks.allSatisfy { $0.texts.joined(separator: "\n\n").utf8.count <= 3600 })
+        XCTAssertEqual(blocks.flatMap(\.texts).joined(separator: " ").filter { !$0.isWhitespace }, ("TitleShort." + long + "End.").filter { !$0.isWhitespace })
+        XCTAssertTrue(blocks.filter { $0.lines == [2] }.dropLast().allSatisfy { $0.texts[0].hasSuffix(".") })
+        XCTAssertEqual(Narrator.split(String(repeating: "\u{645}", count: 100), limit: 50).joined().count, 100)
+        XCTAssertEqual(Narrator.voice("ar", among: EdgeVoice.standard), "ar-SA-ZariyahNeural")
+    }
+
+    /// The real service. A change on Microsoft's side shows here first.
+    func testEdgeVoiceSpeaks() async throws {
+        do {
+            let c = try await EdgeSpeech.shared.clip(["Welcome to Harbor.", "This is the second paragraph."], voice: "en-US-AvaNeural")
+            XCTAssertGreaterThan(c.duration, 2)
+            XCTAssertGreaterThan(c.starts[1], 0.5)
+            XCTAssertNoThrow(try AVAudioPlayer(contentsOf: c.file))
+            let voices = await EdgeSpeech.shared.voices()
+            XCTAssertTrue(voices.contains { $0.id == "en-US-AvaNeural" && $0.name == "Ava" })
+            print("EDGE spoke \(c.duration) s, second paragraph at \(c.starts[1]) s, \(voices.count) voices")
+        } catch { throw XCTSkip("Microsoft's voices were not reached: \(error)") }
+    }
+
+    // MARK: Reader settings
+
+    func testNightReadingHours() {
+        var n = NightReading(), c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ h: Int) -> Date { Date(timeIntervalSince1970: Double(h) * 3600) }
+        XCTAssertFalse(n.isActive(at: at(23), calendar: c))
+        n.mode = .scheduled
+        XCTAssertTrue(n.isActive(at: at(23), calendar: c) && n.isActive(at: at(6), calendar: c))
+        XCTAssertFalse(n.isActive(at: at(7), calendar: c) || n.isActive(at: at(20), calendar: c))
+        n.end = n.start
+        XCTAssertFalse(n.isActive(at: at(21), calendar: c))
+    }
+
+    func testMangaSpreads() {
+        XCTAssertEqual(PageArt.spreads(5, wide: [], cover: false), [[0, 1], [2, 3], [4]])
+        XCTAssertEqual(PageArt.spreads(6, wide: [3], cover: true), [[0], [1, 2], [3], [4, 5]])
+        XCTAssertEqual(PageArt.spreads(3, wide: [1], cover: false), [[0], [1], [2]])
+    }
+
+    func testBlankBorders() {
+        var gray = [UInt8](repeating: 250, count: 100 * 100)
+        for y in 20..<90 { for x in 10..<80 { gray[y * 100 + x] = 10 } }
+        XCTAssertEqual(PageArt.content(gray: gray, width: 100, height: 100), CGRect(x: 0.1, y: 0.2, width: 0.7, height: 0.7))
+        XCTAssertNil(PageArt.content(gray: [UInt8](repeating: 250, count: 10_000), width: 100, height: 100))
+    }
+
+    func testPassagesWithTheSameWords() {
+        let p = ["A", "B", "A", "C"]
+        XCTAssertEqual(PassageKey(p, 2).turn, 1)
+        XCTAssertEqual(PassageKey.line("A", 1, in: p), 2)
+        XCTAssertEqual(PassageKey.line("A", 9, in: p), 2)
+        XCTAssertNil(PassageKey.line("Z", 0, in: p))
+    }
+
+    func testBookFilter() {
+        func b(_ t: String, _ g: [String], _ s: String?, _ l: String?) -> Book { Book(id: t, title: t, author: "", status: s, genres: g, originalLanguage: l) }
+        let all = [b("B", ["Science Fiction"], "Completed", "en"), b("A", ["Romance"], "ongoing", "zh-CN")]
+        var f = BookFilter()
+        f.genre = "Sci-fi"
+        XCTAssertEqual(f.apply(all).map(\.title), ["B"])
+        f = BookFilter(status: "ongoing", language: "chinese")
+        XCTAssertEqual(f.apply(all).map(\.title), ["A"])
+        XCTAssertEqual(BookFilter(order: .name).apply(all).map(\.title), ["A", "B"])
+    }
+
+    func testCollections() {
+        XCTAssertEqual(ReadingCollection.manga.count, 6)
+        XCTAssertEqual(ReadingCollection.ebook.count, 13)
+        XCTAssertEqual(ReadingCollection.match("The Dune", in: ["Dune Messiah", "Dune"]) { $0 }, "Dune")
+        XCTAssertNil(ReadingCollection.match("Dune", in: ["Duel"]) { $0 })
     }
 
     // MARK: Harbor account
@@ -298,7 +393,7 @@ final class HarborTests: XCTestCase {
             ]]),
             "p1:manga": (3, ["v": 1, "items": ["src::m1": ["p": ["id": "src::m1", "title": "M", "sourceId": "all", "chapterId": "src::c1", "chapterLabel": "1", "page": 3,
                                                                "totalPages": 9, "updatedAt": 5], "r": ["src::c0"]]]]),
-            "p1:ebookreader": (4, ["v": 1, "items": ["source:plugin%3Abooks:one": ["bookmarks": [["id": "keep"]], "resume": ["chapterId": "c1", "chapterTitle": "One", "updatedAt": 5], "line": 4]]]),
+            "p1:ebookreader": (4, ["v": 1, "items": ["source:plugin%3Abooks:one": ["bookmarks": [["id": "keep"], ["id": "drop", "bookId": "source:plugin%3Abooks:one", "chapterId": "c1", "chapterTitle": "One", "line": 2, "preview": "x", "createdAt": 1]], "resume": ["chapterId": "c1", "chapterTitle": "One", "updatedAt": 5], "line": 4]]]),
         ]
         var rev = 4, pushes = 0, expired = true
         HarborAccount.stub = { method, path, body, token in
@@ -340,6 +435,10 @@ final class HarborTests: XCTestCase {
         XCTAssertEqual(MangaShelf.shared.progress["m1"]?.chapterId, "c1")
         XCTAssertEqual(MangaShelf.shared.read["m1"], ["c0"])
         XCTAssertEqual(BookShelf.shared.places["source:plugin%3Abooks:one"]?.line, 4)
+        let mark = try XCTUnwrap(BookShelf.shared.marks["source:plugin%3Abooks:one"]?.first)
+        XCTAssertEqual(mark.id, "drop")
+        BookShelf.shared.unmark(mark)
+        BookShelf.shared.mark(mark.bookId, BookChapter(id: "c2", title: "Two"), line: 7, preview: "New")
 
         Library.shared.toggleSaved(Meta(id: "tt903", type: "movie", name: "New"))
         Library.shared.toggleSaved(Meta(id: "tt901", type: "movie", name: "Listed"))
@@ -358,7 +457,11 @@ final class HarborTests: XCTestCase {
         XCTAssertEqual((manga?["p"] as? [String: Any])?["sourceId"] as? String, "all")
         XCTAssertEqual(manga?["r"] as? [String], ["src::c0", "src::c2"])
         let reader = HarborSync.items(docs["p1:ebookreader"]?.1 ?? [:])["source:plugin%3Abooks:one"] as? [String: Any]
-        XCTAssertEqual((reader?["bookmarks"] as? [Any])?.count, 1)
+        let marks = reader?["bookmarks"] as? [[String: Any]] ?? []
+        XCTAssertEqual(marks.count, 2)
+        XCTAssertEqual(marks.first?["id"] as? String, "keep", "a bookmark this app cannot read stays")
+        XCTAssertEqual(marks.last?["line"] as? Int, 7)
+        XCTAssertNil(reader?["unmarked"])
         XCTAssertEqual((reader?["resume"] as? [String: Any])?["chapterId"] as? String, "c2")
     }
 

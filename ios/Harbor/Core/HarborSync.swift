@@ -75,9 +75,9 @@ final class HarborSync {
             f["cover"] = Self.portableImage(f["cover"])
             put(s, key, ["f": f])
         case .ebooks:
-            let id = String(key.dropFirst(2))
+            let id = String(key.dropFirst(2)), shelf = BookShelf.shared
             guard Self.isShareable(book: id), let parts = Book.parts(id) else { return }
-            guard let b = BookShelf.shared.saved[id] else { return put(s, key, nil) }
+            guard let b = key.hasPrefix("1:") ? shelf.favorites[id] : shelf.saved[id] else { return put(s, key, nil) }
             var o: [String: Any] = ["id": id, "source": "source", "providerId": parts.provider, "sourceItemId": parts.item, "title": b.title,
                                     "authors": b.author.isEmpty ? [] : b.author.components(separatedBy: ", "), "description": "", "genres": [String]()]
             o["cover"] = Self.portableImage(b.cover?.absoluteString)
@@ -86,7 +86,8 @@ final class HarborSync {
             guard Self.isShareable(book: key), let p = BookShelf.shared.places[key], Self.isPublic(p.chapterId) else { return }
             var resume = Self.object(p)
             let line = resume.removeValue(forKey: "line")
-            put(s, key, ["resume": resume, "line": line ?? 0])
+            let marks = (BookShelf.shared.marks[key] ?? []).filter { Self.isPublic($0.chapterId) }.map(Self.object)
+            put(s, key, ["resume": resume, "line": line ?? 0, "bookmarks": marks, "unmarked": Array(BookShelf.shared.unmarked[key] ?? [])])
         case .watchstate, .ebookextensions: break
         }
     }
@@ -267,6 +268,7 @@ final class HarborSync {
         for id in Set(MangaShelf.shared.progress.keys) where manga[id] == nil { edited(.manga, id) }
         for id in MangaShelf.shared.favorites.keys where loved["f:" + id] == nil { edited(.mangafav, "f:" + id) }
         for id in BookShelf.shared.saved.keys where books["0:" + id] == nil { edited(.ebooks, "0:" + id) }
+        for id in BookShelf.shared.favorites.keys where books["1:" + id] == nil { edited(.ebooks, "1:" + id) }
         for id in BookShelf.shared.places.keys { edited(.ebookreader, id) }
         for r in SourceStore.shared.records { source(r) }
         // A Stremio account carries these to the desktop already.
@@ -364,17 +366,22 @@ final class HarborSync {
             let gone = Self.removed(value, old).filter { $0.hasPrefix("f:") && !mine.contains($0) }.map { String($0.dropFirst(2)) }
             MangaShelf.shared.adopt(favorites: list, removed: Set(gone))
         case .ebooks:
-            let list = Self.items(value).filter { $0.key.hasPrefix("0:") && !mine.contains($0.key) }.compactMap { Self.book($0.value) }
-            let gone = Self.removed(value, old).filter { $0.hasPrefix("0:") && !mine.contains($0) }.map { String($0.dropFirst(2)) }
-            BookShelf.shared.adopt(books: list, removed: Set(gone))
+            for (prefix, adopt) in [("0:", BookShelf.shared.adopt(books:removed:)), ("1:", BookShelf.shared.adopt(favorites:removed:))] {
+                let list = Self.items(value).filter { $0.key.hasPrefix(prefix) && !mine.contains($0.key) }.compactMap { Self.book($0.value) }
+                let gone = Self.removed(value, old).filter { $0.hasPrefix(prefix) && !mine.contains($0) }.map { String($0.dropFirst(2)) }
+                adopt(list, Set(gone))
+            }
         case .ebookreader:
-            var places: [String: BookPlace] = [:]
+            var places: [String: BookPlace] = [:], marks: [String: [BookMark]] = [:]
             for (id, v) in Self.items(value) where !mine.contains(id) {
-                guard let o = v as? [String: Any], var p = Self.decode(BookPlace.self, o["resume"]) else { continue }
+                guard let o = v as? [String: Any] else { continue }
+                marks[id] = (o["bookmarks"] as? [Any] ?? []).compactMap { Self.decode(BookMark.self, $0) }
+                guard var p = Self.decode(BookPlace.self, o["resume"]) else { continue }
                 p.line = o["line"] as? Int
                 places[id] = p
             }
             BookShelf.shared.adopt(places: places)
+            BookShelf.shared.adopt(marks: marks)
         case .ebookextensions: restore(.ebook, value, old)
         }
     }
@@ -437,8 +444,11 @@ final class HarborSync {
                 if s == .manga, let value { let (k, v) = mangaRecord(e.key, value, all); all[k] = v }
                 else if s == .ebookreader, var value {
                     let was = all[e.key] as? [String: Any]
-                    if newest(was?["resume"]) > newest(value["resume"]) { continue }
-                    value["bookmarks"] = was?["bookmarks"] ?? [Any]()
+                    let gone = Set(value.removeValue(forKey: "unmarked") as? [String] ?? [])
+                    let theirs = (was?["bookmarks"] as? [[String: Any]] ?? []).filter { !gone.contains($0["id"] as? String ?? "") }
+                    let known = Set(theirs.compactMap { $0["id"] as? String })
+                    value["bookmarks"] = theirs + (value["bookmarks"] as? [[String: Any]] ?? []).filter { !known.contains($0["id"] as? String ?? "") }
+                    if let was, newest(was["resume"]) > newest(value["resume"]) { value["resume"] = was["resume"]; value["line"] = was["line"] }
                     all[e.key] = value
                 } else { all[e.key] = value }
                 doc["items"] = all

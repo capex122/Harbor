@@ -9,7 +9,11 @@ enum Smoke {
     private static let env = ProcessInfo.processInfo.environment
     static var isRequested: Bool { env["HARBOR_SMOKE"] != nil }
     /// The book that scripts/photos.sh opens to photograph the reader while it reads aloud.
-    static let demoBook: URL? = env["HARBOR_OPEN"] == "reader" ? Files.list("Books", extensions: ["epub"]).first : nil
+    static var demoBook: URL? { Files.list("Books", extensions: ["epub"]).first }
+    /// A screen that is only reached by touch: "reader", "book", "manga-title" or "manga-reader".
+    static let demo: String? = env["HARBOR_OPEN"].flatMap { ["reader", "book", "manga-title", "manga-reader"].contains($0) ? $0 : nil }
+    static var panel: String? { env["HARBOR_PANEL"].flatMap { $0.isEmpty ? nil : $0 } }
+    static var mode: String? { env["HARBOR_MODE"].flatMap { $0.isEmpty ? nil : $0 } }
     private static let player = PlayerController.shared
     private static var results: [[String: Any]] = []
 
@@ -207,6 +211,38 @@ enum Smoke {
         let a = used(), t = Date()
         try? await Task.sleep(for: .seconds(seconds))
         return ((used() - a) / Date().timeIntervalSince(t) * 1000).rounded() / 10
+    }
+}
+
+/// The screens behind Smoke.demo.
+struct DemoScreen: View {
+    @State private var ref: MangaRef?
+    @State private var book: Book?
+    @State private var error: String?
+    var body: some View {
+        Group {
+            switch Smoke.demo {
+            case "reader": if let f = Smoke.demoBook { BookReader(target: .file(f, nil), listen: Smoke.mode == nil, panel: Smoke.panel.flatMap(BookReader.Panel.init)) }
+            case "book": if let book { NavigationStack { BookView(book: book) } }
+            case "manga-title": if let ref { NavigationStack { MangaView(source: ref.source, manga: ref.manga) } }
+            default:
+                if let ref {
+                    MangaReader(title: ref.manga.title, chapters: [.init(id: "1", title: "Chapter 1"), .init(id: "2", title: "Chapter 2")], index: 0, start: 0, load: { _ in
+                        guard let c = try await ref.source.chapters(ref.manga).last else { return [] }
+                        return try await ref.source.pages(c).enumerated().map { ComicPage(id: $0.offset, source: .remote($0.element.url, $0.element.headers)) }
+                    }, turned: { _, _, _ in }, panel: Smoke.panel.flatMap(MangaReader.Panel.init))
+                }
+            }
+        }
+        .overlay { if let error { Text(error) } }
+        .task {
+            ReaderPrefs.shared.book.mode = Smoke.mode.flatMap(BookPrefs.Mode.init) ?? .harbor
+            ReaderPrefs.shared.manga.mode = Smoke.mode.flatMap(MangaPrefs.Mode.init) ?? .long
+            do {
+                if Smoke.demo == "book" { book = try await Gutendex.books().books.first }
+                if Smoke.demo?.hasPrefix("manga") == true, let s = try await Suwayomi.saved?.sources().first, let m = try await s.browse(search: "", page: 1).items.first { ref = MangaRef(s, m) }
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }
 #endif

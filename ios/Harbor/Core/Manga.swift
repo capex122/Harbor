@@ -10,6 +10,10 @@ struct Manga: Codable, Hashable, Identifiable, Sendable {
     var cover: String?
     var author: String?
     var summary: String?
+    var altTitle: String?
+    var year: Int?
+    var status: String?
+    var genres: [String]?
     var key: String { source + "|" + id }
 }
 struct MangaChapter: Hashable, Identifiable, Sendable {
@@ -18,6 +22,7 @@ struct MangaChapter: Hashable, Identifiable, Sendable {
     var title: String
     var date: String?
     var group: String?
+    var volume: String?
     /// What a server knows about it.
     var isRead = false
     var lastPage = 0
@@ -40,8 +45,10 @@ enum MangaSource: Hashable, Identifiable, Sendable {
     var lang: String { switch self { case .script(let r): r.lang ?? ""; case .server(_, _, _, let l): l } }
     var headers: [String: String] { switch self { case .script(let r): r.headers; case .server(let s, _, _, _): s.headers } }
 
-    private struct Row: Decodable { var id: String; var title: String; var cover: String?; var author: String?; var description: String? }
-    private func manga(_ r: Row) -> Manga { Manga(id: r.id, source: home, title: r.title, cover: r.cover, author: r.author, summary: r.description) }
+    private struct Row: Decodable { var id: String; var title: String; var cover: String?; var author: String?; var description: String?
+        var altTitle: String?; var year: Int?; var status: String?
+    }
+    private func manga(_ r: Row) -> Manga { Manga(id: r.id, source: home, title: r.title, cover: r.cover, author: r.author, summary: r.description, altTitle: r.altTitle, year: r.year, status: r.status) }
 
     func browse(search: String, page: Int) async throws -> (items: [Manga], more: Bool) {
         switch self {
@@ -71,14 +78,14 @@ enum MangaSource: Hashable, Identifiable, Sendable {
         case .server(let s, _, _, _): return try await s.chapters(m)
         case .script(let r):
             struct Line: Decodable {
-                var id: String; var chapter: String?; var title: String?; var group: String?; var publishAt: String?
+                var id: String; var chapter: String?; var title: String?; var group: String?; var publishAt: String?; var volume: String?
             }
             let rows = try await SourceEngine.shared.call(LossyArray<Line>.self, "run", r, "chapters", [m.id]).values.map { c in
                 let number = c.chapter.flatMap { $0.isEmpty ? nil : $0 }
                 let title = c.title.flatMap { $0.isEmpty ? nil : $0 }
                 let label = [number.map { "Chapter \($0)" }, title].compactMap { $0 }
                 return MangaChapter(id: c.id, number: number, title: label.count == 2 && label[1].contains(number ?? "") ? label[1] : label.isEmpty ? "Chapter" : label.joined(separator: ": "),
-                                    date: c.publishAt, group: c.group)
+                                    date: c.publishAt, group: c.group, volume: c.volume.flatMap { $0.isEmpty ? nil : $0 })
             }
             return Self.newestFirst(rows)
         }
@@ -148,23 +155,34 @@ final class MangaShelf {
     private(set) var progress: [String: MangaProgress] = [:]
     private(set) var read: [String: Set<String>] = [:]
     private(set) var favorites: [String: MangaFavorite] = [:]
-    private struct Saved: Codable { var progress: [String: MangaProgress]; var read: [String: Set<String>]; var favorites: [String: MangaFavorite] }
+    /// Taken off the Continue row; a later reading brings the title back.
+    private(set) var hidden: [String: Double] = [:]
+    private struct Saved: Codable { var progress: [String: MangaProgress]; var read: [String: Set<String>]; var favorites: [String: MangaFavorite]; var hidden: [String: Double]? }
+    private var all: Saved { Saved(progress: progress, read: read, favorites: favorites, hidden: hidden) }
     @ObservationIgnored private let file: String
 
     init(file: String = "manga.json") {
         self.file = file
-        if let s = Files.load(Saved.self, file) { progress = s.progress; read = s.read; favorites = s.favorites }
+        if let s = Files.load(Saved.self, file) { progress = s.progress; read = s.read; favorites = s.favorites; hidden = s.hidden ?? [:] }
     }
-    private func save() { Files.save(Saved(progress: progress, read: read, favorites: favorites), file) }
+    private func save() { Files.save(all, file) }
 
     func swap(from old: String, to new: String) {
-        Files.save(Saved(progress: progress, read: read, favorites: favorites), old + "-" + file)
+        Files.save(all, old + "-" + file)
         let s = Files.load(Saved.self, new + "-" + file) ?? Saved(progress: [:], read: [:], favorites: [:])
-        (progress, read, favorites) = (s.progress, s.read, s.favorites)
+        (progress, read, favorites, hidden) = (s.progress, s.read, s.favorites, s.hidden ?? [:])
         save()
     }
 
     var recent: [MangaProgress] { progress.values.sorted { $0.updatedAt > $1.updatedAt } }
+    var current: [MangaProgress] { recent.filter { $0.updatedAt > hidden[$0.id] ?? 0 } }
+    func hide(_ id: String) { hidden[id] = progress[id]?.updatedAt; save() }
+    /// All of a title, newest chapter first, is read.
+    func finish(_ m: Manga, _ chapters: [MangaChapter]) {
+        guard let last = chapters.first else { return }
+        read[m.id, default: []].formUnion(chapters.map(\.id))
+        record(m, last, page: 0, of: 1)
+    }
     var loved: [MangaFavorite] { favorites.values.sorted { ($0.addedAt ?? 0) > ($1.addedAt ?? 0) } }
 
     func record(_ m: Manga, _ c: MangaChapter, page: Int, of total: Int) {
@@ -178,7 +196,7 @@ final class MangaShelf {
     }
     func toggleFavorite(_ m: Manga) {
         if favorites[m.id] != nil { favorites[m.id] = nil } else {
-            favorites[m.id] = MangaFavorite(id: m.id, title: m.title, cover: m.cover, sourceId: m.source,
+            favorites[m.id] = MangaFavorite(id: m.id, title: m.title, altTitle: m.altTitle, cover: m.cover, sourceId: m.source,
                                             addedAt: (Date().timeIntervalSince1970 * 1000).rounded())
         }
         save()
@@ -237,7 +255,7 @@ struct Suwayomi: Hashable, Sendable {
         }
         """
         static let details = """
-        mutation($id: Int!) { fetchManga(input: { id: $id }) { manga { id title thumbnailUrl author description sourceId } } }
+        mutation($id: Int!) { fetchManga(input: { id: $id }) { manga { id title thumbnailUrl author description sourceId status genre } } }
         """
         static let chapters = """
         query($id: Int!) { chapters(condition: { mangaId: $id }) { nodes { id name sourceOrder chapterNumber isRead lastPageRead } } }
@@ -316,7 +334,8 @@ struct Suwayomi: Hashable, Sendable {
             guard let id = r["id"] as? Int, let t = r["title"] as? String else { return nil }
             let source = r["sourceId"] as? String ?? (r["sourceId"] as? NSNumber)?.stringValue ?? "0"
             return Manga(id: "\(source)~\(id)", source: sourceId, title: t, cover: (r["thumbnailUrl"] as? String).flatMap(absolute)?.absoluteString,
-                         author: r["author"] as? String, summary: r["description"] as? String)
+                         author: r["author"] as? String, summary: r["description"] as? String,
+                         status: (r["status"] as? String).flatMap { $0 == "UNKNOWN" ? nil : $0.replacingOccurrences(of: "_", with: " ").capitalized }, genres: r["genre"] as? [String])
         }
     }
 

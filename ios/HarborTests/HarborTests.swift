@@ -247,7 +247,7 @@ final class HarborTests: XCTestCase {
 
     // MARK: Reading aloud
 
-    func testTextOfAPage() {
+    @MainActor func testTextOfAPage() {
         XCTAssertEqual(HTMLText.paragraphs("<html><head><title>No</title></head><body><!-- no --><h1>One &amp; two</h1><p>A&nbsp;b<br/>c <i>d</i>&#8217;s</p><script>x</script><p>* * *</p></body>"),
                        ["One & two", "A b c d’s"])
         XCTAssertEqual(HTMLText.decode("a & b &unknown; &#x41;"), "a & b &unknown; A")

@@ -18,13 +18,13 @@ defaults:
     working-directory: ios
 
 jobs:
-  # One job for both tests: they share a build, and GitHub has few Xcode 27 machines.
+  # One job for both tests: they share a build.
   test:
     name: Unit and playback tests
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: brew install xcodegen ffmpeg && xcodegen
       - name: Build and make clips
         run: |
@@ -56,10 +56,10 @@ jobs:
 
   ipa:
     name: IPA
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: brew install xcodegen && xcodegen
       - name: Build
         run: |
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the queries against a real Suwayomi server
         run: |
           docker run -d -p 4567:4567 --name suwayomi ghcr.io/suwayomi/suwayomi-server:stable

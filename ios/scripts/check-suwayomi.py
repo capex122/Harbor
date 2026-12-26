@@ -33,7 +33,7 @@ else:
 
 bad = 0
 for name in queries:
-    errors = [e.get("message", "") for e in send(name).get("errors") or []]
+    errors = [e.get("message", "").split("\n")[0].strip() for e in send(name).get("errors") or []]
     # There is no manga with id 1, so data errors are expected; schema errors are not.
     wrong = [e for e in errors if re.search(r"validation|syntax|undefined|unknown|coerc|invalid", e, re.I)]
     print("FAIL" if wrong else "ok  ", name, errors[:1])

@@ -58,7 +58,11 @@ struct Suwayomi: Sendable {
         guard let u = URL(string: base + "/api/graphql") else { throw URLError(.badURL) }
         let d = try await HTTP.postJSON(u, body: ["query": query, "variables": variables], headers: headers)
         let o = try JSONSerialization.jsonObject(with: d) as? [String: Any]
-        if let e = (o?["errors"] as? [[String: Any]])?.first { throw Failure(message: e["message"] as? String ?? "The server reported an error.") }
+        if let e = (o?["errors"] as? [[String: Any]])?.first { 
+            // The server appends a Java stack trace; the first line is the message.
+            let line = (e["message"] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init)
+            throw Failure(message: line ?? "The server reported an error.")
+        }
         guard let data = o?["data"] as? [String: Any] else { throw Failure(message: "This does not look like a Suwayomi server.") }
         return data
     }

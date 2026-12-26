@@ -103,7 +103,10 @@ struct LiveView: View {
 
 private struct AddPlaylistView: View {
     @State private var kind = Playlist.Kind.m3u
-    @State private var name = "", url = "", user = "", password = ""
+    @State private var name = ""
+    @State private var url = ""
+    @State private var user = ""
+    @State private var password = ""
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {

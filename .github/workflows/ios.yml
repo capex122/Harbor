@@ -18,23 +18,9 @@ defaults:
     working-directory: ios
 
 jobs:
+  # One job for both tests: they share a build, and GitHub has few Xcode 27 machines.
   test:
-    name: Unit tests
-    runs-on: xcode-27
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen
-      - name: Test
-        run: |
-          set -o pipefail
-          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
-          xcodebuild test -project Harbor.xcodeproj -scheme Harbor -destination "id=$udid" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | grep -E "error:|warning: .*Harbor/|Test Case.*(passed|failed)|\*\* |Executed" || true
-          test "${PIPESTATUS[0]}" -eq 0
-
-  player:
-    name: Playback test
+    name: Unit and playback tests
     runs-on: xcode-27
     timeout-minutes: 50
     steps:
@@ -47,11 +33,19 @@ jobs:
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
           echo "udid=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
-          xcodebuild build -project Harbor.xcodeproj -scheme Harbor -configuration Debug -destination "id=$udid" \
+          xcodebuild build-for-testing -project Harbor.xcodeproj -scheme Harbor -configuration Debug -destination "id=$udid" \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; tail -20 build.log; exit 1; }
           wait $clips
           xcrun simctl bootstatus "$udid" -b
+      - name: Unit tests
+        run: |
+          xcodebuild test-without-building -project Harbor.xcodeproj -scheme Harbor -destination "id=$udid" -derivedDataPath build > test.log 2>&1
+          code=$?
+          grep -E "error:|Test Case.*(passed|failed)|Executed" test.log
+          exit $code
+        shell: bash {0}
       - name: Play
+        if: "!cancelled() && env.udid != ''"
         run: bash scripts/smoke.sh "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app "$RUNNER_TEMP/clips" "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         if: always()

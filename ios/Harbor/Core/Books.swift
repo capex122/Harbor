@@ -51,10 +51,10 @@ struct Epub: Sendable {
 
     static func open(_ file: URL) throws -> Epub {
         let zip = try ZipArchive(url: file)
-        if zip[path: "META-INF/rights.xml"] != nil { throw Failure.protected }
-        guard let ce = zip[path: "META-INF/container.xml"],
+        if zip["META-INF/rights.xml"] != nil { throw Failure.protected }
+        guard let ce = zip["META-INF/container.xml"],
               let opfPath = XMLNodes.parse(try zip.read(ce)).first(where: { $0.name == "rootfile" })?.attributes["full-path"],
-              let oe = zip[path: opfPath] else { throw Failure.invalid }
+              let oe = zip[opfPath] else { throw Failure.invalid }
         let opf = XMLNodes.parse(try zip.read(oe))
         let folder = (opfPath as NSString).deletingLastPathComponent
 
@@ -79,7 +79,7 @@ struct Epub: Sendable {
             return ((base as NSString).appendingPathComponent(clean.removingPercentEncoding ?? clean) as NSString).standardizingPath
         }
         var titles: [String: String] = [:]
-        if let ncx = manifest.values.first(where: { $0.lowercased().hasSuffix(".ncx") }).map({ resolve($0, folder) }), let e = zip[path: ncx] {
+        if let ncx = manifest.values.first(where: { $0.lowercased().hasSuffix(".ncx") }).map({ resolve($0, folder) }), let e = zip[ncx] {
             var label = ""
             for n in XMLNodes.parse(try zip.read(e)) {
                 if n.name == "text" { label = n.text }
@@ -93,7 +93,7 @@ struct Epub: Sendable {
         for n in opf where n.name == "itemref" {
             guard let href = n.attributes["idref"].flatMap({ manifest[$0] }) else { continue }
             let path = resolve(href, folder)
-            guard zip[path: path] != nil else { continue }
+            guard zip[path] != nil else { continue }
             chapters.append(Chapter(id: chapters.count, title: titles[path] ?? "Section \(chapters.count + 1)", file: root.appending(path: path)))
         }
         guard !chapters.isEmpty else { throw Failure.invalid }

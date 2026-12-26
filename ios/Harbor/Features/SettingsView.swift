@@ -67,7 +67,10 @@ struct SettingsView: View {
 }
 
 private struct SignInView: View {
-    @State private var email = "", password = "", error: String?, busy = false
+    @State private var email = ""
+    @State private var password = ""
+    @State private var error: String?
+    @State private var busy = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {

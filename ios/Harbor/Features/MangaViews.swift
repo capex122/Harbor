@@ -73,7 +73,11 @@ struct ServerForm: View {
     var placeholder: String
     var needsLogin: Bool
     var connect: @MainActor (String, String, String) async throws -> Void
-    @State private var base = "", user = "", pass = "", error: String?, busy = false
+    @State private var base = ""
+    @State private var user = ""
+    @State private var pass = ""
+    @State private var error: String?
+    @State private var busy = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
@@ -248,7 +252,6 @@ private struct ComicFileView: View {
             if pages.isEmpty { if let error { Message(title: "Cannot open", icon: "exclamationmark.triangle", text: error) } else { ProgressView() } }
             else { ComicReader(title: file.deletingPathExtension().lastPathComponent, pages: pages, start: UserDefaults.standard.integer(forKey: key)) { UserDefaults.standard.set($0, forKey: key) } }
         }
-        .toolbar(.hidden, for: .navigationBar, .tabBar)
         .task {
             do {
                 let file = file
@@ -257,7 +260,7 @@ private struct ComicFileView: View {
                 if pages.isEmpty { error = "There are no pictures in this file." }
             } catch { self.error = error.localizedDescription }
         }
-        .toolbar(error == nil ? .hidden : .visible, for: .navigationBar)
+        .toolbar(error == nil ? .hidden : .visible, for: .navigationBar, .tabBar)
     }
 }
 
@@ -371,7 +374,7 @@ private struct ZoomImage: UIViewRepresentable {
             contentInsetAdjustmentBehavior = .never
             picture.contentMode = .scaleAspectFit
             addSubview(picture)
-            let tap = UITapGestureRecognizer(target: self, action: #selector(zoom))
+            let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
             tap.numberOfTapsRequired = 2
             addGestureRecognizer(tap)
         }
@@ -381,10 +384,10 @@ private struct ZoomImage: UIViewRepresentable {
             if zoomScale == 1, picture.frame.size != bounds.size { picture.frame = CGRect(origin: .zero, size: bounds.size); contentSize = bounds.size }
         }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
-        @objc private func zoom(_ g: UITapGestureRecognizer) {
+        @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
             if zoomScale > 1 { return setZoomScale(1, animated: true) }
             let p = g.location(in: picture), s = CGSize(width: bounds.width / 2.5, height: bounds.height / 2.5)
-            self.zoom(to: CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height), animated: true)
+            zoom(to: CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height), animated: true)
         }
     }
     func makeUIView(context: Context) -> ScrollView { ScrollView() }

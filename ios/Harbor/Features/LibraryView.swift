@@ -15,7 +15,7 @@ struct LibraryView: View {
             }
             PosterGrid(items: items)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
         .toolbar { NavigationLink(value: Route.calendar) { Label("Calendar", systemImage: "calendar") } }
         .refreshable { try? await StremioAccount.shared.sync(force: true); await HarborSync.shared.sync(force: true) }
@@ -34,7 +34,7 @@ struct CalendarView: View {
                     ForEach(d.items) { i in
                         NavigationLink(value: i.meta) {
                             HStack(spacing: 12) {
-                                RemoteImage(i.meta.poster, side: 66).frame(width: 44, height: 66).clipShape(.rect(cornerRadius: 6))
+                                RemoteImage(i.meta.poster, side: 66).frame(width: 44, height: 66).clipShape(.rect(cornerRadius: Theme.radius(6)))
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(i.meta.name).font(.subheadline.weight(.semibold))
                                     Text([i.video.code, i.video.title].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted)

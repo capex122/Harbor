@@ -23,7 +23,7 @@ struct MusicView: View {
                                 ForEach(albums) { a in
                                     NavigationLink { AlbumView(server: server, album: a) } label: {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            RemoteImage(url: a.artwork, side: 130, placeholder: "music.note").frame(width: 130, height: 130).background(Theme.surface).clipShape(.rect(cornerRadius: 10))
+                                            RemoteImage(url: a.artwork, side: 130, placeholder: "music.note").frame(width: 130, height: 130).background(Theme.surface).clipShape(.rect(cornerRadius: Theme.radius(10)))
                                             Text(a.title).font(.caption.weight(.semibold)).lineLimit(1)
                                             Text(a.artist).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
                                         }
@@ -95,7 +95,7 @@ private struct TrackRow: View {
     var body: some View {
         Button(action: play) {
             HStack(spacing: 12) {
-                RemoteImage(url: track.artwork, side: 44, placeholder: "music.note").frame(width: 44, height: 44).background(Theme.elevated).clipShape(.rect(cornerRadius: 6))
+                RemoteImage(url: track.artwork, side: 44, placeholder: "music.note").frame(width: 44, height: 44).background(Theme.elevated).clipShape(.rect(cornerRadius: Theme.radius(6)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(music.current?.id == track.id ? Theme.accent : Theme.ink)
                     Text(track.artist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
@@ -134,7 +134,7 @@ struct MiniPlayer: View {
             HStack(spacing: 12) {
                 Button { open = true } label: {
                     HStack(spacing: 12) {
-                        RemoteImage(url: t.artwork, side: 40, placeholder: "music.note").frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 6))
+                        RemoteImage(url: t.artwork, side: 40, placeholder: "music.note").frame(width: 40, height: 40).clipShape(.rect(cornerRadius: Theme.radius(6)))
                         VStack(alignment: .leading) {
                             Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Text(music.error ?? t.artist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
@@ -148,7 +148,7 @@ struct MiniPlayer: View {
                 Button("Stop", systemImage: "xmark") { music.stop() }.labelStyle(.iconOnly).frame(width: 44, height: 44)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Theme.elevated, in: .rect(cornerRadius: 14))
+            .background(Theme.elevated, in: .rect(cornerRadius: Theme.radius(14)))
             .padding(.horizontal, 8).padding(.bottom, 6)
             .sheet(isPresented: $open) { NowPlayingView() }
         }
@@ -162,7 +162,7 @@ private struct NowPlayingView: View {
     var body: some View {
         VStack(spacing: 26) {
             RemoteImage(url: music.current?.artwork, side: 320, placeholder: "music.note").frame(maxWidth: 320).aspectRatio(1, contentMode: .fit)
-                .background(Theme.surface).clipShape(.rect(cornerRadius: 18))
+                .background(Theme.surface).clipShape(.rect(cornerRadius: Theme.radius(18)))
             VStack(spacing: 4) {
                 Text(music.current?.title ?? "").font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center)
                 Text(music.current?.artist ?? "").foregroundStyle(Theme.muted)
@@ -186,7 +186,7 @@ private struct NowPlayingView: View {
             }
             .labelStyle(.iconOnly).font(.title).foregroundStyle(Theme.ink)
         }
-        .padding(28).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.canvas)
+        .padding(28).frame(maxWidth: .infinity, maxHeight: .infinity).backdrop()
         .presentationDragIndicator(.visible)
         .onChange(of: music.current == nil) { _, gone in if gone { dismiss() } }
     }

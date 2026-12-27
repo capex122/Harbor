@@ -57,7 +57,7 @@ struct MangaHomeView: View {
             .padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.immediately)
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Manga").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Search all sources", systemImage: "magnifyingglass") { page = .search }.disabled(sources.isEmpty)
@@ -189,10 +189,10 @@ struct MangaHomeView: View {
     @ViewBuilder private var start: some View {
         ZStack(alignment: .bottomLeading) {
             Color.clear.overlay(alignment: .trailing) { Image("manga-hero").resizable().aspectRatio(contentMode: .fill).frame(height: 420, alignment: .trailing) }.clipped()
-            LinearGradient(colors: [Theme.canvas.opacity(0.2), Theme.canvas.opacity(0.7), Theme.canvas], startPoint: .top, endPoint: .bottom)
+                .opacity(0.8).fadesOut(from: 0)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Manga").font(.caption.weight(.semibold)).textCase(.uppercase).kerning(1.6).foregroundStyle(Theme.accent)
-                Text("Enable manga sources").font(.system(.title, design: .serif).weight(.medium))
+                Text("Enable manga sources").font(.system(.title, design: Theme.look.heading).weight(.medium))
                 Text("Works with the same sources as Harbor on the desktop: Harbor and Mangayomi repositories, website configs and Suwayomi. Harbor itself comes without any. Sign in to your Harbor account in Settings to bring yours along.")
                     .font(.subheadline).foregroundStyle(Theme.muted)
                 Wrap(spacing: 10) {
@@ -259,7 +259,7 @@ private struct MangaLibraryView: View {
             }
             .padding(.vertical)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
         .fullScreenCover(item: $file) { ComicFileView(file: $0) }
@@ -311,7 +311,7 @@ struct MangaSearchView: View {
             }
             .padding(.vertical)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Search manga").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
         .task(id: query) {
@@ -397,7 +397,7 @@ struct MangaView: View {
             }
             .padding(.bottom, 30)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button(shelf.favorites[manga.id] == nil ? "Add to favorites" : "Remove from favorites",
@@ -448,7 +448,7 @@ struct MangaView: View {
                         if let c = next ?? chapters.last { Button("Read privately", systemImage: "eye.slash") { open = Opening(chapter: c, page: start(c), isPrivate: true) } }
                         Button("Mark as completed", systemImage: "checkmark.circle") { shelf.finish(manga, chapters) }
                         Button("Find on your sources", systemImage: "square.stack.3d.up") { searching = true }
-                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).background(.white.opacity(0.09), in: .circle) }
+                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).background(Theme.ink.opacity(0.09), in: .circle) }
                         .foregroundStyle(Theme.ink).accessibilityLabel("More")
                 }
             }

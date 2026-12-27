@@ -1,28 +1,49 @@
 import SwiftUI
 
-/// Harbor's desktop colours (src/index.css), converted from oklch.
+/// Colours and shapes of the chosen theme. A view that reads them is drawn again when the theme changes.
 enum Theme {
+    static var look: Look { LookStore.shared.look }
     /// True black lets an OLED screen switch those pixels off.
-    @MainActor static var canvas: Color {
-        AppSettings.shared.trueBlack ? .black : Color(red: 0.065, green: 0.069, blue: 0.076)
-    }
-    static let surface = Color(red: 0.1, green: 0.104, blue: 0.112)
-    static let elevated = Color(red: 0.146, green: 0.151, blue: 0.158)
-    static let ink = Color(red: 0.956, green: 0.961, blue: 0.969)
-    static let raised = Color(red: 0.192, green: 0.198, blue: 0.205)
-    static let subtle = Color(red: 0.553, green: 0.557, blue: 0.564)
-    static let edge = Color.white.opacity(0.09)
-    static let muted = Color(red: 0.641, green: 0.645, blue: 0.652)
-    static let accent = Color(red: 0.956, green: 0.636, blue: 0.359)
+    @MainActor static var canvas: Color { look.id == Look.harbor.id && AppSettings.shared.trueBlack ? .black : look.canvas }
+    static var surface: Color { look.surface }
+    static var elevated: Color { look.elevated }
+    static var ink: Color { look.ink }
+    static var raised: Color { look.raised }
+    static var subtle: Color { look.subtle }
+    static var edge: Color { look.edge }
+    static var muted: Color { look.muted }
+    static var accent: Color { look.accent }
+    /// Text on a button in the text colour.
+    static var onInk: Color { look.isLight ? .white : .black }
+    static var scheme: ColorScheme { look.isLight ? .light : .dark }
+    static func radius(_ r: CGFloat) -> CGFloat { r * look.corners }
+    static func title(_ s: Font.TextStyle) -> Font { .system(s, design: look.heading) }
 }
 
 extension View {
-    /// A list or form on Harbor's canvas instead of the system grey.
-    func harborList() -> some View { font(.subheadline).scrollContentBackground(.hidden).background(Theme.canvas) }
+    /// A list or form on the theme's background instead of the system grey.
+    func harborList() -> some View { font(.subheadline).scrollContentBackground(.hidden).backdrop() }
+    func backdrop() -> some View { background { Backdrop().ignoresSafeArea() } }
 
     /// A banner that takes a share of the visible height, so it suits a small iPhone, an iPad and both orientations.
     func bannerHeight(_ share: CGFloat) -> some View {
         containerRelativeFrame(.vertical) { height, _ in min(max(height * share, 200), 560) }
+    }
+    /// Lets a picture end in whatever lies behind it.
+    func fadesOut(from start: CGFloat = 0.45) -> some View {
+        mask { LinearGradient(stops: [.init(color: .black, location: start), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+    }
+    /// The frame of a poster or another picture in a row.
+    func pictureFrame(_ corner: CGFloat = 10) -> some View { modifier(PictureFrame(corner: corner)) }
+}
+
+private struct PictureFrame: ViewModifier {
+    var corner: CGFloat
+    func body(content: Content) -> some View {
+        let l = Theme.look, shape = RoundedRectangle(cornerRadius: Theme.radius(corner))
+        content.background(Theme.surface).clipShape(shape)
+            .overlay { if l.outlined { shape.stroke(l.edge) } }
+            .shadow(color: .black.opacity(l.shadows ? 0.14 : 0), radius: l.shadows ? 7 : 0, y: l.shadows ? 4 : 0)
     }
 }
 
@@ -34,13 +55,13 @@ enum Sizes {
     static func banner(_ c: UserInterfaceSizeClass?) -> CGFloat { c == .regular ? 1000 : 430 }
 }
 
-/// Main action: dark text on the accent, readable at any size.
+/// Main action, readable at any size.
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(.black).lineLimit(1)
+        configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(Theme.look.inkButton ? Theme.onInk : Theme.look.onAccent).lineLimit(1)
             .frame(maxWidth: .infinity, minHeight: 46)
-            .background(Theme.accent.opacity(!enabled ? 0.4 : configuration.isPressed ? 0.75 : 1), in: .rect(cornerRadius: 14))
+            .background((Theme.look.inkButton ? Theme.ink : Theme.accent).opacity(!enabled ? 0.4 : configuration.isPressed ? 0.75 : 1), in: .rect(cornerRadius: min(23, Theme.look.button)))
     }
 }
 
@@ -51,8 +72,8 @@ struct Chip: View {
     var body: some View {
         Button(action: action) {
             Text(title).font(.footnote.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 32)
-                .foregroundStyle(on ? Color.black : Theme.ink)
-                .background(on ? Theme.ink : Theme.elevated, in: .capsule)
+                .foregroundStyle(on ? (Theme.look.inkButton ? Theme.onInk : Theme.look.onAccent) : Theme.ink)
+                .background(on ? (Theme.look.inkButton ? Theme.ink : Theme.accent) : Theme.elevated, in: .rect(cornerRadius: min(16, Theme.look.chip)))
                 .frame(minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -74,7 +95,7 @@ struct ProgressLine: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3))
+                Capsule().fill(Theme.ink.opacity(0.25))
                 Capsule().fill(Theme.accent).frame(width: g.size.width * min(1, max(0, value)))
             }
         }

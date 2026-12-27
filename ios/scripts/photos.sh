@@ -44,6 +44,23 @@ photo manga-settings more manga-reader movie 14 settings
 server=()
 photo movie home tt1160419
 photo show home tt0903747 series
+photo themes more themes movie 6
+for theme in minui minui-dark void aurora stremio kawaii nord crunchy forest royal dracula noir velvet; do
+  export SIMCTL_CHILD_HARBOR_THEME=$theme
+  photo $theme-home home "" movie 7
+done
+for theme in minui minui-dark kawaii crunchy; do
+  export SIMCTL_CHILD_HARBOR_THEME=$theme
+  photo $theme-movie home tt1160419 movie 7
+  photo $theme-books more books movie 7
+  photo $theme-book-title more book movie 9
+  photo $theme-settings more settings movie 5
+done
+export SIMCTL_CHILD_HARBOR_THEME=minui
+photo minui-themes more themes movie 5
+photo minui-reader-settings more reader movie 9 settings
+photo minui-manga more manga movie 6
+unset SIMCTL_CHILD_HARBOR_THEME
 export SIMCTL_CHILD_HARBOR_SCROLL=end
 photo movie-end home tt1160419 movie 15
 photo show-end home tt0903747 series 15

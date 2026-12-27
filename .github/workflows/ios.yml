@@ -134,7 +134,7 @@ jobs:
     name: Photos, ${{ matrix.device }}
     needs: build
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -154,7 +154,7 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b > /dev/null
       - name: Photograph the screens
-        timeout-minutes: 20
+        timeout-minutes: 40
         run: |
           xcrun simctl install "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app
           bash scripts/photos.sh "$udid" "$RUNNER_TEMP/out"

@@ -55,7 +55,7 @@ private struct AddonLabel: View {
     var addon: Addon
     var body: some View {
         HStack(spacing: 12) {
-            RemoteImage(addon.manifest.logo, side: 40, mode: .fit, placeholder: "puzzlepiece.extension").frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 8))
+            RemoteImage(addon.manifest.logo, side: 40, mode: .fit, placeholder: "puzzlepiece.extension").frame(width: 40, height: 40).clipShape(.rect(cornerRadius: Theme.radius(8)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(addon.manifest.name).font(.subheadline.weight(.semibold))
                 if let d = addon.manifest.description { Text(d).font(.caption).foregroundStyle(Theme.muted).lineLimit(2) }

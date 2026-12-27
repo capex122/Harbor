@@ -6,7 +6,7 @@ struct SourceLabel: View {
     var lang: String?
     var body: some View {
         HStack(spacing: 10) {
-            RemoteImage(icon, side: 26, placeholder: "square.stack").frame(width: 26, height: 26).clipShape(.rect(cornerRadius: 6))
+            RemoteImage(icon, side: 26, placeholder: "square.stack").frame(width: 26, height: 26).clipShape(.rect(cornerRadius: Theme.radius(6)))
             Text(name).lineLimit(1)
             Spacer(minLength: 8)
             if let lang, !lang.isEmpty { Text(lang.uppercased()).font(.caption).foregroundStyle(Theme.muted) }

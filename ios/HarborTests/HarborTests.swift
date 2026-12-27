@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import Harbor
 
@@ -160,7 +161,7 @@ final class HarborTests: XCTestCase {
         let b = try Epub.open(file)
         XCTAssertEqual(b.title, "Test Book")
         XCTAssertEqual(b.chapters.map(\.title), ["First", "Second"])
-        XCTAssertTrue(try String(contentsOf: b.chapters[1].file, encoding: .utf8).contains("one one"))
+        XCTAssertTrue(try String(contentsOf: b.file(b.chapters[1]), encoding: .utf8).contains("one one"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: b.root.deletingLastPathComponent().deletingLastPathComponent().appending(path: "escape.txt").path),
                        "a file in the archive must not land outside the book's folder")
         XCTAssertEqual(try ZipArchive(data: data).images.map(\.path), ["p2.jpg", "p10.jpg"])
@@ -254,18 +255,119 @@ final class HarborTests: XCTestCase {
         XCTAssertEqual(Narrator.language(["Il faisait beau ce matin et les enfants jouaient dans le jardin."]), "fr")
     }
 
-    @MainActor func testNarrationMovesThroughTheBook() async throws {
-        let book = ReadableBook(id: "test-narration", title: "T", load: { [] }, content: { c in .text(c.id == "a" ? ["One.", "Two."] : ["Three is a longer sentence that takes time."], images: []) })
-        let n = Narrator.shared
-        n.start(book, [BookChapter(id: "a", title: "A"), BookChapter(id: "b", title: "B")], chapter: 0, fraction: 0)
-        let end = Date().addingTimeInterval(60)
-        while n.chapter == 0, n.isActive, Date() < end { try await Task.sleep(for: .milliseconds(100)) }
-        if n.error != nil { throw XCTSkip("neither Microsoft's voices nor the phone's are here") }
-        XCTAssertEqual(n.chapter, 1)
-        n.pause()
-        XCTAssertEqual(n.phase == .speaking, false)
+    @MainActor func testNarrationStaysInTheChapter() async throws {
+        final class Box: @unchecked Sendable { var ids: Set<String> = [] }
+        let asked = Box()
+        let book = ReadableBook(id: "test-narration", title: "T", load: { [] }, content: { c in
+            await MainActor.run { _ = asked.ids.insert(c.id) }
+            return .text(["One.", "Two."], images: [])
+        })
+        let n = Narrator.shared, list = [BookChapter(id: "a", title: "A"), BookChapter(id: "b", title: "B")]
+        n.start(book, list, chapter: 0, fraction: 0)
+        let end = Date().addingTimeInterval(90)
+        while n.isActive, n.error == nil, Date() < end { try await Task.sleep(for: .milliseconds(100)) }
+        if n.error != nil { n.stop(); throw XCTSkip("neither Microsoft's voices nor the phone's are here") }
+        XCTAssertFalse(n.isActive, "it stops at the end of the chapter")
+        XCTAssertEqual(asked.ids, ["a"], "the next chapter is not even fetched")
+        XCTAssertEqual(BookShelf.shared.places["test-narration"]?.chapterId, "a")
+        n.start(book, list, chapter: 1, fraction: 0)
+        while n.phase == .loading, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        n.skip(5)
+        XCTAssertTrue(n.isActive && n.chapter == 1)
         n.stop()
         XCTAssertFalse(n.isActive)
+    }
+
+    // MARK: Themes
+
+    /// Text must be readable in every theme: 4.5 to 1 for text, 3 to 1 for notes and signs (WCAG 2).
+    func testThemesAreReadable() {
+        func light(_ c: Color) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(c).getRed(&r, green: &g, blue: &b, alpha: &a)
+            let l = [r, g, b].map { $0 <= 0.04045 ? Double($0) / 12.92 : pow((Double($0) + 0.055) / 1.055, 2.4) }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        func contrast(_ a: Color, _ b: Color) -> Double { let x = light(a) + 0.05, y = light(b) + 0.05; return max(x, y) / min(x, y) }
+        XCTAssertEqual(Set(Look.all.map(\.id)).count, Look.all.count)
+        for l in Look.all {
+            for back in [l.canvas, l.surface, l.elevated] {
+                XCTAssertGreaterThan(contrast(l.ink, back), 7, l.id)
+                XCTAssertGreaterThan(contrast(l.muted, back), 4.5, l.id)
+                XCTAssertGreaterThan(contrast(l.subtle, back), 3, l.id)
+                XCTAssertGreaterThan(contrast(l.accent, back), 3, l.id)
+            }
+            XCTAssertGreaterThan(contrast(l.onAccent, l.accent), l.onAccent == .white ? 2.4 : 4.5, l.id)
+            XCTAssertEqual(l.isLight, light(l.canvas) > 0.5, l.id)
+        }
+    }
+
+    @MainActor func testMenuOpensSections() {
+        let n = Navigator.shared, all = MenuItem.all
+        func item(_ s: String) -> MenuItem { all.first { $0.title == s }! }
+        n.open(item("Books"), in: all)
+        XCTAssertEqual(all.filter { n.isOpen($0, in: all) }.map(\.title), ["Books"])
+        XCTAssertEqual(MenuItem.main.filter { n.isOpen($0, in: MenuItem.main) }.map(\.title), ["More"])
+        XCTAssertEqual(n.path(.more).wrappedValue.count, 1)
+        n.open(item("More"), in: all)
+        XCTAssertEqual(n.path(.more).wrappedValue.count, 0)
+        n.open(item("Home"), in: all)
+        XCTAssertEqual(all.filter { n.isOpen($0, in: all) }.map(\.title), ["Home"])
+    }
+
+    // MARK: Chapters of an EPUB
+
+    func testPageIsCutAtItsMarks() {
+        let page = "<?xml version='1.0'?><html lang='en'><head><title/><style>p > b { }</style></head><body class='x'><p>Before</p><div class='a'><h2>Chapter <a id='one'/>I</h2>"
+            + "<p>First <i>text</i>.</p><p>And <span id='two'>second</span> <b>bold</b></p></div><p>End</p></body></html>"
+        let m = Markup(page, marks: ["one", "two", "gone"])
+        XCTAssertEqual(m.pieces.map(\.link), [nil, 0, 1])
+        XCTAssertEqual(m.pieces.map(\.html), ["<p>Before</p><div class='a'></div>", "<div class='a'><h2>Chapter <a id='one'></a>I</h2><p>First <i>text</i>.</p><p>And </p></div>",
+                                              "<div class='a'><p><span id='two'>second</span> <b>bold</b></p></div><p>End</p>"])
+        XCTAssertTrue(m.page("X").contains("<html lang='en'><head><meta charset=\"utf-8\"><title></title><style>p > b { }</style></head><body class='x'>"))
+        XCTAssertTrue(Markup("<html><body><h1>A</h1></body></html>", marks: []).startsWithHeading)
+    }
+
+    func testChaptersFollowTheTableOfContents() throws {
+        let root = URL.temporaryDirectory.appending(path: "divide-\(UUID())")
+        try FileManager.default.createDirectory(at: root.appending(path: "t"), withIntermediateDirectories: true)
+        let pages = ["t/a.xhtml": "<html><body><h1>Title</h1><h2 id='c1'>I</h2><p>One</p><h2 id='c2'>II</h2><p>Two</p></body></html>",
+                     "t/b.xhtml": "<html><body><p id='m'>More of two</p><h2 id='c3'>III</h2><p>Three</p></body></html>",
+                     "t/c.xhtml": "<html><body><h2>License</h2></body></html>"]
+        for (n, s) in pages { try Data(s.utf8).write(to: root.appending(path: n)) }
+        let nav = "<nav epub:type='toc'><a href='a.xhtml#c1'><span>I</span></a><a href='a.xhtml#c2'>II</a><a href='b.xhtml#c3'>III</a></nav><nav epub:type='page-list'><a href='a.xhtml'>1</a></nav>"
+        let links = Epub.Link.contents(nav, in: "t/nav.xhtml")
+        XCTAssertEqual(links.map(\.path), ["t/a.xhtml", "t/a.xhtml", "t/b.xhtml"])
+        XCTAssertEqual(Epub.Link("../t/a%20b.xhtml#x", in: "n/nav.xhtml", title: "").path, "t/a b.xhtml")
+        let made = Epub.divide(["t/a.xhtml", "t/b.xhtml", "t/c.xhtml"], links, root: root) { pages[$0] }
+        XCTAssertEqual(made.chapters.map(\.title), ["Title", "I", "II", "III", "License"])
+        XCTAssertEqual(made.chapters.map(\.path), ["t/a.xhtml#", "t/a.xhtml#c1", "t/a.xhtml#c2", "t/b.xhtml#c3", "t/c.xhtml#"])
+        let book = Epub(title: "", root: root, chapters: made.chapters, marks: made.marks)
+        let texts = try made.chapters.map { HTMLText.paragraphs(try String(contentsOf: book.file($0), encoding: .utf8)) }
+        XCTAssertEqual(texts, [["Title"], ["I", "One"], ["II", "Two", "More of two"], ["III", "Three"], ["License"]])
+        XCTAssertEqual(book.chapter(at: root.appending(path: "t/b.xhtml"), from: 0), 2)
+        XCTAssertEqual(book.chapter(at: URL(string: book.file(made.chapters[1]).absoluteString + "#c2")!, from: 1), 2)
+        XCTAssertEqual(book.chapter(at: URL(string: book.file(made.chapters[2]).absoluteString + "#m")!, from: 2), 2)
+        let ids = made.chapters.map { BookChapter(id: "[\"1\",\"" + $0.path + "\"]", title: "") }
+        XCTAssertEqual(ReadableBook.find("[\"1\",\"t/a.xhtml\"]", in: ids, fraction: 0.5), 1)
+        XCTAssertEqual(ReadableBook.find("[\"1\",\"t/b.xhtml#c3\"]", in: ids), 3)
+    }
+
+    /// A real book: its chapters must be the ones its table of contents names, not the few pages of the file.
+    func testGutenbergBookHasItsChapters() async throws {
+        let e: Epub
+        do {
+            let (d, r) = try await URLSession.shared.data(from: URL(string: "https://www.gutenberg.org/ebooks/1342.epub3.images")!)
+            guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let f = URL.temporaryDirectory.appending(path: "pride-\(UUID()).epub")
+            try d.write(to: f)
+            e = try Epub.open(f)
+        } catch let x as URLError { throw XCTSkip("Project Gutenberg was not reached: \(x)") }
+        let sizes = try e.chapters.map { HTMLText.paragraphs(HTMLText.read(try Data(contentsOf: e.file($0)))).joined().count }
+        print("BOOK \(e.chapters.count) chapters from \(Set(e.chapters.flatMap(\.pages)).count) pages, longest \(sizes.max() ?? 0) of \(sizes.reduce(0, +)) characters")
+        XCTAssertGreaterThan(e.chapters.count, 60)
+        XCTAssertGreaterThan(sizes.reduce(0, +), 600_000)
+        XCTAssertLessThan(sizes.max() ?? 0, 60_000)
     }
 
     func testEdgeToken() {

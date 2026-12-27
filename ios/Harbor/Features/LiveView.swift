@@ -73,7 +73,7 @@ struct LiveView: View {
         Button { play(c) } label: {
             HStack(spacing: 12) {
                 RemoteImage(c.logo, side: 56, mode: .fit, placeholder: "tv").frame(width: 56, height: 40).padding(4)
-                    .background(Theme.elevated, in: .rect(cornerRadius: 8))
+                    .background(Theme.elevated, in: .rect(cornerRadius: Theme.radius(8)))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(c.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                     if let p = live.now(c) {

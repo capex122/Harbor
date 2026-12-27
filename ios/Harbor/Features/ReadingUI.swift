@@ -84,10 +84,9 @@ struct ReadingHero: View {
                     .frame(width: isWide ? nil : height * 1.5, height: height, alignment: .trailing)
             }
             .clipped()
-            Theme.canvas.opacity(isWide ? 0.25 : 0.45)
-            LinearGradient(stops: [.init(color: Theme.canvas, location: 0.05), .init(color: Theme.canvas.opacity(0.55), location: 0.55), .init(color: .clear, location: 1)],
-                           startPoint: .leading, endPoint: .trailing)
-            LinearGradient(colors: [.clear, Theme.canvas.opacity(0.45), Theme.canvas], startPoint: .init(x: 0.5, y: 0.4), endPoint: .bottom)
+            .opacity(isWide ? 0.75 : 0.55)
+            .mask { LinearGradient(stops: [.init(color: .clear, location: 0.05), .init(color: .black.opacity(0.45), location: 0.55), .init(color: .black, location: 1)], startPoint: .leading, endPoint: .trailing) }
+            .fadesOut(from: 0.4)
             if items.isEmpty { placeholder } else { page }
         }
         .frame(height: height)
@@ -136,7 +135,7 @@ struct ReadingHero: View {
         VStack(alignment: .leading, spacing: isWide ? 12 : 8) {
             Label(style == .manga ? "Featured manga" : "Featured book", systemImage: "book").font(.caption.weight(.semibold)).textCase(.uppercase).kerning(1.6)
                 .foregroundStyle(Theme.accent)
-            Text(t.title).font(.system(isWide ? .largeTitle : .title2, design: .serif).weight(.medium)).lineLimit(3).minimumScaleFactor(0.8)
+            Text(t.title).font(.system(isWide ? .largeTitle : .title2, design: Theme.look.heading).weight(.medium)).lineLimit(3).minimumScaleFactor(0.8)
             if let a = t.author, !a.isEmpty { Text(a).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted).lineLimit(1) }
             if !t.facts.isEmpty { Text(t.facts.joined(separator: "  ·  ")).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
             if let s = t.text, !s.isEmpty { Text(s).font(.footnote).foregroundStyle(Theme.muted).lineLimit(isWide ? 3 : 2) }
@@ -151,7 +150,7 @@ struct ReadingHero: View {
     }
     private var placeholder: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach([0.3, 0.7, 0.5], id: \.self) { w in RoundedRectangle(cornerRadius: 6).fill(Theme.elevated).frame(width: 260 * w, height: w > 0.6 ? 28 : 14) }
+            ForEach([0.3, 0.7, 0.5], id: \.self) { w in RoundedRectangle(cornerRadius: Theme.radius(6)).fill(Theme.elevated).frame(width: 260 * w, height: w > 0.6 ? 28 : 14) }
         }
         .padding(isWide ? 40 : 16)
         .accessibilityLabel("Loading")
@@ -179,11 +178,12 @@ struct BookCover: View {
             .background(alignment: .trailing) {
                 if isBook { shape.fill(Color(red: 0.87, green: 0.84, blue: 0.77)).offset(x: 3, y: 2) }
             }
-            .overlay { shape.stroke(.white.opacity(0.08)) }
+            .overlay { shape.stroke(Theme.edge) }
             .padding(.trailing, isBook ? 3 : 0)
     }
     private var shape: UnevenRoundedRectangle {
-        isBook ? .init(topLeadingRadius: 3, bottomLeadingRadius: 3, bottomTrailingRadius: 7, topTrailingRadius: 7) : .init(topLeadingRadius: 12, bottomLeadingRadius: 12, bottomTrailingRadius: 12, topTrailingRadius: 12)
+        let r = Theme.radius(12)
+        return isBook ? .init(topLeadingRadius: 3, bottomLeadingRadius: 3, bottomTrailingRadius: 7, topTrailingRadius: 7) : .init(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: r, topTrailingRadius: r)
     }
 }
 
@@ -214,7 +214,7 @@ struct RailTitle: View {
     var subtitle: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.title3.weight(.medium))
+            if Theme.look.titles == .plain { Text(title).font(.title3.weight(.medium)) } else { RowTitle(title) }
             if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(Theme.muted) }
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
@@ -247,10 +247,10 @@ struct EntryCard: View {
     var body: some View {
         HStack(spacing: 14) {
             ZStack {
-                if covers.isEmpty { Image(systemName: icon).font(.title3).foregroundStyle(Theme.subtle).frame(width: 46, height: 46).background(Theme.elevated, in: .rect(cornerRadius: 12)) }
+                if covers.isEmpty { Image(systemName: icon).font(.title3).foregroundStyle(Theme.subtle).frame(width: 46, height: 46).background(Theme.elevated, in: .rect(cornerRadius: Theme.radius(12))) }
                 else {
                     ForEach(Array(covers.prefix(3).enumerated().reversed()), id: \.offset) { i, u in
-                        RemoteImage(url: u, side: 42, headers: headers, placeholder: "").frame(width: 28, height: 40).background(Theme.raised).clipShape(.rect(cornerRadius: 5))
+                        RemoteImage(url: u, side: 42, headers: headers, placeholder: "").frame(width: 28, height: 40).background(Theme.raised).clipShape(.rect(cornerRadius: Theme.radius(5)))
                             .rotationEffect(.degrees([0, -18, 18][i])).offset(x: [0, -11, 11][i])
                     }
                 }
@@ -265,8 +265,8 @@ struct EntryCard: View {
         }
         .multilineTextAlignment(.leading)
         .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 78)
-        .background(Theme.elevated.opacity(0.5), in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(Theme.edge) }
+        .background(Theme.elevated.opacity(0.5), in: .rect(cornerRadius: Theme.radius(16)))
+        .overlay { RoundedRectangle(cornerRadius: Theme.radius(16)).stroke(Theme.edge) }
         .contentShape(.rect)
     }
 }
@@ -290,8 +290,8 @@ struct ContinueCard: View {
         }
         .multilineTextAlignment(.leading)
         .padding(12).frame(width: 300, alignment: .leading)
-        .background(Theme.elevated.opacity(0.5), in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(Theme.edge) }
+        .background(Theme.elevated.opacity(0.5), in: .rect(cornerRadius: Theme.radius(16)))
+        .overlay { RoundedRectangle(cornerRadius: Theme.radius(16)).stroke(Theme.edge) }
         .contentShape(.rect)
     }
 }
@@ -316,12 +316,14 @@ struct CoverGrid<Item: Identifiable, Content: View>: View {
 struct PillButton: ButtonStyle {
     enum Kind { case main, plain, round }
     var kind = Kind.plain
+    /// On the desktop these buttons are white in Harbor's own look.
+    private var isHarbor: Bool { Theme.look.id == Look.harbor.id }
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.semibold)).lineLimit(1)
-            .foregroundStyle(kind == .main ? Color.black : Theme.ink)
+            .foregroundStyle(kind == .main ? (Theme.look.inkButton || isHarbor ? Theme.onInk : Theme.look.onAccent) : Theme.ink)
             .padding(.horizontal, kind == .round ? 0 : 20).frame(minWidth: 44, minHeight: 44)
-            .background(kind == .main ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.white.opacity(0.09)), in: .capsule)
+            .background(kind == .main ? (Theme.look.inkButton || isHarbor ? Theme.ink : Theme.accent) : Theme.ink.opacity(0.09), in: .rect(cornerRadius: min(22, isHarbor ? 22 : Theme.look.button)))
             .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -398,7 +400,7 @@ struct SearchLine: View {
             if !text.isEmpty { Button("Clear", systemImage: "xmark.circle.fill") { text = "" }.labelStyle(.iconOnly).foregroundStyle(Theme.subtle) }
         }
         .font(.subheadline).padding(.horizontal, 14).frame(minHeight: 44)
-        .background(Theme.surface, in: .rect(cornerRadius: 10)).overlay { RoundedRectangle(cornerRadius: 10).stroke(Theme.edge) }
+        .background(Theme.surface, in: .rect(cornerRadius: Theme.radius(10))).overlay { RoundedRectangle(cornerRadius: Theme.radius(10)).stroke(Theme.edge) }
     }
 }
 
@@ -407,7 +409,7 @@ struct EmptyNote: View {
     var body: some View {
         Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             .frame(maxWidth: .infinity).padding(.vertical, 40).padding(.horizontal, 20)
-            .background(Theme.surface.opacity(0.5), in: .rect(cornerRadius: 16)).overlay { RoundedRectangle(cornerRadius: 16).stroke(Theme.edge) }
+            .background(Theme.surface.opacity(0.5), in: .rect(cornerRadius: Theme.radius(16))).overlay { RoundedRectangle(cornerRadius: Theme.radius(16)).stroke(Theme.edge) }
     }
 }
 
@@ -432,7 +434,7 @@ struct DetailHeader<Actions: View>: View {
             HStack(alignment: .bottom, spacing: 18) {
                 BookCover(url: item.cover, headers: item.headers, width: wide ? 200 : 120, isBook: isBook).shadow(color: .black.opacity(0.4), radius: 14, y: 8)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.system(wide ? .largeTitle : .title2, design: .serif).weight(.medium)).lineLimit(5).minimumScaleFactor(0.7)
+                    Text(item.title).font(.system(wide ? .largeTitle : .title2, design: Theme.look.heading).weight(.medium)).lineLimit(5).minimumScaleFactor(0.7)
                     if let altTitle, !altTitle.isEmpty, altTitle != item.title { Text(altTitle).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2) }
                     if let a = item.author, !a.isEmpty { Text("by \(a)").font(.footnote).foregroundStyle(Theme.muted).lineLimit(2) }
                     if wide { facts }
@@ -450,9 +452,8 @@ struct DetailHeader<Actions: View>: View {
         .padding(.horizontal).padding(.top, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(alignment: .top) {
-            RemoteImage(url: item.cover, side: 160, headers: item.headers, placeholder: "").scaleEffect(1.2).blur(radius: 28).opacity(0.55)
-                .frame(height: 420).clipped()
-                .overlay { LinearGradient(colors: [Theme.canvas.opacity(0.35), Theme.canvas.opacity(0.75), Theme.canvas], startPoint: .top, endPoint: .bottom) }
+            RemoteImage(url: item.cover, side: 160, headers: item.headers, placeholder: "").scaleEffect(1.2).blur(radius: 28).opacity(0.36)
+                .frame(height: 420).clipped().fadesOut(from: 0)
                 .padding(.top, -120)
         }
     }
@@ -528,7 +529,7 @@ struct ChapterSection: View {
             else if grid {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .regular ? 220 : 150), spacing: 10)], spacing: 10) {
                     ForEach(list.prefix(shown)) { c in
-                        Button { open(c.id) } label: { row(c).frame(maxHeight: .infinity).background(Theme.elevated.opacity(0.7), in: .rect(cornerRadius: 10)) }.buttonStyle(.plain)
+                        Button { open(c.id) } label: { row(c).frame(maxHeight: .infinity).background(Theme.elevated.opacity(0.7), in: .rect(cornerRadius: Theme.radius(10))) }.buttonStyle(.plain)
                     }
                 }
             } else {
@@ -538,7 +539,7 @@ struct ChapterSection: View {
                         Rectangle().fill(Theme.edge).frame(height: 1)
                     }
                 }
-                .background(Theme.surface.opacity(0.6)).clipShape(.rect(cornerRadius: 16)).overlay { RoundedRectangle(cornerRadius: 16).stroke(Theme.edge) }
+                .background(Theme.surface.opacity(0.6)).clipShape(.rect(cornerRadius: Theme.radius(16))).overlay { RoundedRectangle(cornerRadius: Theme.radius(16)).stroke(Theme.edge) }
             }
             if list.count > shown {
                 HStack {
@@ -597,8 +598,8 @@ struct OptionCard: View {
             }
             .foregroundStyle(Theme.ink).multilineTextAlignment(.center)
             .padding(8).frame(maxWidth: .infinity, minHeight: 92)
-            .background(isOn ? Theme.accent.opacity(0.12) : Theme.elevated.opacity(0.5), in: .rect(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).stroke(isOn ? Theme.accent : Theme.edge, lineWidth: isOn ? 1.5 : 1) }
+            .background(isOn ? Theme.accent.opacity(0.12) : Theme.elevated.opacity(0.5), in: .rect(cornerRadius: Theme.radius(14)))
+            .overlay { RoundedRectangle(cornerRadius: Theme.radius(14)).stroke(isOn ? Theme.accent : Theme.edge, lineWidth: isOn ? 1.5 : 1) }
             .contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : [])
@@ -616,7 +617,7 @@ struct OptionRow<Value: Hashable>: View {
                 Button { value = o.value } label: {
                     Text(o.label).font(font(o.value)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: 46)
                         .foregroundStyle(value == o.value ? Theme.accent : Theme.ink)
-                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(value == o.value ? Theme.accent : Theme.edge, lineWidth: value == o.value ? 1.5 : 1) }
+                        .overlay { RoundedRectangle(cornerRadius: Theme.radius(12)).stroke(value == o.value ? Theme.accent : Theme.edge, lineWidth: value == o.value ? 1.5 : 1) }
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(value == o.value ? .isSelected : [])
@@ -726,7 +727,7 @@ struct CollectionsView<Item: Identifiable & Sendable>: View {
             }
             .padding(.vertical)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Collections").navigationBarTitleDisplayMode(.inline)
     }
     private func card(_ name: String) -> some View {

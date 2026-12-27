@@ -49,6 +49,8 @@ struct PlayerView: View {
         .ignoresSafeArea()
         .foregroundStyle(.white)
         .statusBarHidden(!showControls)
+        .preferredColorScheme(.dark)
+        .fontDesign(.default)
         .persistentSystemOverlays(showControls ? .automatic : .hidden)
         .onAppear { Orientation.lock(.landscape); scheduleHide() }
         .onDisappear { Orientation.lock(nil); hideTask?.cancel() }
@@ -211,7 +213,7 @@ private struct PanelView: View {
                             ForEach(player.audioTracks) { t in
                                 row(Self.label(t), player.activeAudio == t.id) { player.selectAudio(t) }
                             }
-                            if player.audioTracks.isEmpty { Text("No other tracks").font(.subheadline).foregroundStyle(Theme.muted) }
+                            if player.audioTracks.isEmpty { Text("No other tracks").font(.subheadline).foregroundStyle(Look.harbor.muted) }
                         }
                     case .speed:
                         column(player.request?.sourceName ?? "") {
@@ -224,7 +226,7 @@ private struct PanelView: View {
             }
             .padding(.vertical, 6)
             .frame(maxWidth: panel == .tracks ? 520 : 280, maxHeight: 460)
-            .background(Theme.surface, in: .rect(cornerRadius: 18))
+            .background(Look.harbor.surface, in: .rect(cornerRadius: 18))
             .safeAreaPadding()
             .padding(12)
         }
@@ -234,7 +236,7 @@ private struct PanelView: View {
     private func column(_ title: String, @ViewBuilder _ rows: () -> some View) -> some View {
         let rows = rows()
         return VStack(alignment: .leading, spacing: 2) {
-            if !title.isEmpty { Text(title).font(.caption.bold()).foregroundStyle(Theme.muted).lineLimit(1) }
+            if !title.isEmpty { Text(title).font(.caption.bold()).foregroundStyle(Look.harbor.muted).lineLimit(1) }
             ScrollView { VStack(alignment: .leading, spacing: 0) { rows }.frame(maxWidth: .infinity, alignment: .leading) }
         }
         .padding(.horizontal, 18)
@@ -244,7 +246,7 @@ private struct PanelView: View {
         Button(action: pick) {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(Theme.accent).opacity(on ? 1 : 0)
-                Text(text).font(.subheadline).multilineTextAlignment(.leading).foregroundStyle(on ? Theme.ink : Theme.ink.opacity(0.8))
+                Text(text).font(.subheadline).multilineTextAlignment(.leading).foregroundStyle(on ? Look.harbor.ink : Look.harbor.ink.opacity(0.8))
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 44).contentShape(.rect)

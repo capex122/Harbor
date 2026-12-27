@@ -133,6 +133,7 @@ struct MangaReader: View {
         .overlay(alignment: .bottom) { if bars, !pages.isEmpty { bottom.transition(.opacity) } }
         .overlay { if bars, !pages.isEmpty, !manga.focusMode { arrows } }
         .statusBarHidden(!bars)
+        .preferredColorScheme(.dark)
         .persistentSystemOverlays(bars ? .automatic : .hidden)
         .sheet(item: $panel) { p in
             Group {
@@ -142,7 +143,7 @@ struct MangaReader: View {
                 case .night: ReaderPanel(title: "Night reading") { NightSettings() }
                 }
             }
-            .presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium)).presentationBackground(Theme.surface)
+            .presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium)).presentationBackground(Theme.surface).environment(\.colorScheme, Theme.scheme).fontDesign(Theme.look.text)
         }
         .task { if pages.isEmpty { await open() } }
         .task(id: prefs.night.mode) {
@@ -217,7 +218,7 @@ struct MangaReader: View {
         VStack(spacing: 14) {
             if !manga.hideChapterEndHint {
                 Text("Chapter finished").font(.caption.weight(.semibold)).textCase(.uppercase).kerning(1.6).foregroundStyle(Theme.accent)
-                Text(chapters[index].title).font(.system(.title3, design: .serif)).multilineTextAlignment(.center)
+                Text(chapters[index].title).font(.system(.title3, design: Theme.look.heading)).multilineTextAlignment(.center)
             }
             if index + 1 < chapters.count {
                 if manga.autoNextChapter { ProgressView().padding(.top, 6) }
@@ -276,7 +277,7 @@ struct MangaReader: View {
             Button { panel = .chapters } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) { Text(chapters[index].title).font(.subheadline.weight(.semibold)); if chapters.count > 1 { Image(systemName: "chevron.down").font(.caption2.weight(.bold)) } }
-                    if chapters.count > 1 { Text("\(index + 1) of \(chapters.count) · \(title)").font(.caption2).foregroundStyle(Theme.muted) }
+                    if chapters.count > 1 { Text("\(index + 1) of \(chapters.count) · \(title)").font(.caption2).foregroundStyle(.white.opacity(0.65)) }
                 }
                 .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
             }
@@ -285,7 +286,7 @@ struct MangaReader: View {
             ReaderIcon(name: isNight ? "moon.fill" : "moon", label: "Night reading") { panel = .night }
             ReaderIcon(name: "gearshape", label: "Reader settings") { panel = .settings }
         }
-        .foregroundStyle(Theme.ink).padding(.horizontal, 6).frame(height: 50).background { Color(hex: "#0b0b0d").opacity(0.93).ignoresSafeArea(edges: .top) }
+        .foregroundStyle(.white).padding(.horizontal, 6).frame(height: 50).background { Color(hex: "#0b0b0d").opacity(0.93).ignoresSafeArea(edges: .top) }
     }
     private var bottom: some View {
         HStack(spacing: 6) {
@@ -301,8 +302,8 @@ struct MangaReader: View {
             Text("\(pages.count)").font(.caption.monospacedDigit()).frame(minWidth: 24)
             ReaderIcon(name: "forward.end", label: "Next chapter") { go(index + 1) }.disabled(index + 1 >= chapters.count)
         }
-        .foregroundStyle(Theme.ink).padding(.horizontal, 8).frame(height: 54).background(Color(hex: "#0b0b0d").opacity(0.93), in: .rect(cornerRadius: 27))
-        .overlay { RoundedRectangle(cornerRadius: 27).stroke(Theme.edge) }
+        .foregroundStyle(.white).padding(.horizontal, 8).frame(height: 54).background(Color(hex: "#0b0b0d").opacity(0.93), in: .rect(cornerRadius: 27))
+        .overlay { RoundedRectangle(cornerRadius: 27).stroke(.white.opacity(0.1)) }
         .frame(maxWidth: 560).padding(.horizontal, 12).padding(.bottom, 8)
     }
     private var arrows: some View {

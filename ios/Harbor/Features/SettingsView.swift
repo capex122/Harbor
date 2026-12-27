@@ -9,57 +9,61 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            HarborAccountSection()
-            Section("Stremio account") {
-                if account.isSignedIn {
-                    LabeledContent("Signed in", value: account.email ?? "")
-                    Button(account.isSyncing ? "Syncing" : "Sync now") {
-                        Task { do { syncError = nil; try await account.sync(force: true) } catch { syncError = error.localizedDescription } }
+            Group {
+                HarborAccountSection()
+                Section("Stremio account") {
+                    if account.isSignedIn {
+                        LabeledContent("Signed in", value: account.email ?? "")
+                        Button(account.isSyncing ? "Syncing" : "Sync now") {
+                            Task { do { syncError = nil; try await account.sync(force: true) } catch { syncError = error.localizedDescription } }
+                        }
+                        .disabled(account.isSyncing)
+                        if let syncError { Text(syncError).font(.footnote).foregroundStyle(Theme.accent) }
+                        Button("Sign out", role: .destructive) { account.signOut() }
+                    } else {
+                        Button("Sign in") { signingIn = true }
+                        Text("Optional. Brings your addons, library and progress to this device.").font(.footnote).foregroundStyle(Theme.muted)
                     }
-                    .disabled(account.isSyncing)
-                    if let syncError { Text(syncError).font(.footnote).foregroundStyle(Theme.accent) }
-                    Button("Sign out", role: .destructive) { account.signOut() }
-                } else {
-                    Button("Sign in") { signingIn = true }
-                    Text("Optional. Brings your addons, library and progress to this device.").font(.footnote).foregroundStyle(Theme.muted)
+                }
+                Section {
+                    Picker("Picture", selection: $s.quality) { ForEach(Quality.allCases) { Text($0.title).tag($0) } }
+                    Toggle("Play next episode automatically", isOn: $s.autoplayNext)
+                    Toggle("Skip intros automatically", isOn: $s.autoSkipIntro)
+                    Toggle("Keep playing sound in the background", isOn: $s.backgroundAudio)
+                } header: { Text("Playback") } footer: {
+                    Text("Lower quality downloads less and saves battery. Low Power Mode always uses the battery saver.")
+                }
+                Section("Languages") {
+                    Picker("Audio", selection: $s.audioLanguage) {
+                        Text("Original").tag("")
+                        languages
+                    }
+                    Toggle("Show subtitles", isOn: $s.subtitlesOn)
+                    Picker("Subtitles", selection: $s.subtitleLanguage) {
+                        if !Lang.common.contains(s.subtitleLanguage) { Text(Lang.name(s.subtitleLanguage)).tag(s.subtitleLanguage) }
+                        languages
+                    }
+                    LabeledContent("Subtitle size") { Slider(value: $s.subtitleSize, in: 14...38, step: 1).accessibilityLabel("Subtitle size") }
+                }
+                Section {
+                    TextField("http://192.168.1.20:11470", text: $s.streamingServer).keyboardType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { Text("Streaming server") } footer: {
+                    Text("Optional. The address of a Stremio-compatible server on your network. It is needed only for torrent sources, because this app does not download torrents itself.")
+                }
+                KeysSection()
+                Section("App") {
+                    NavigationLink(value: Route.themes) { LabeledContent("Theme", value: Theme.look.name) }
+                    if Theme.look.id == Look.harbor.id { Toggle("Pure black background", isOn: $s.trueBlack) }
+                    Button(cleared ? "Cache cleared" : "Clear cache") {
+                        Task { await ResponseCache.shared.clear(); ImageStore.shared.clear(); cleared = true }
+                    }
+                    .disabled(cleared)
+                    NavigationLink("Licenses") { LicensesView() }
+                    LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                 }
             }
-            Section {
-                Picker("Picture", selection: $s.quality) { ForEach(Quality.allCases) { Text($0.title).tag($0) } }
-                Toggle("Play next episode automatically", isOn: $s.autoplayNext)
-                Toggle("Skip intros automatically", isOn: $s.autoSkipIntro)
-                Toggle("Keep playing sound in the background", isOn: $s.backgroundAudio)
-            } header: { Text("Playback") } footer: {
-                Text("Lower quality downloads less and saves battery. Low Power Mode always uses the battery saver.")
-            }
-            Section("Languages") {
-                Picker("Audio", selection: $s.audioLanguage) {
-                    Text("Original").tag("")
-                    languages
-                }
-                Toggle("Show subtitles", isOn: $s.subtitlesOn)
-                Picker("Subtitles", selection: $s.subtitleLanguage) {
-                    if !Lang.common.contains(s.subtitleLanguage) { Text(Lang.name(s.subtitleLanguage)).tag(s.subtitleLanguage) }
-                    languages
-                }
-                LabeledContent("Subtitle size") { Slider(value: $s.subtitleSize, in: 14...38, step: 1).accessibilityLabel("Subtitle size") }
-            }
-            Section {
-                TextField("http://192.168.1.20:11470", text: $s.streamingServer).keyboardType(.URL)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            } header: { Text("Streaming server") } footer: {
-                Text("Optional. The address of a Stremio-compatible server on your network. It is needed only for torrent sources, because this app does not download torrents itself.")
-            }
-            KeysSection()
-            Section("App") {
-                Toggle("Pure black background", isOn: $s.trueBlack)
-                Button(cleared ? "Cache cleared" : "Clear cache") {
-                    Task { await ResponseCache.shared.clear(); ImageStore.shared.clear(); cleared = true }
-                }
-                .disabled(cleared)
-                NavigationLink("Licenses") { LicensesView() }
-                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-            }
+            .listRowBackground(Theme.surface)
         }
         .harborList()
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)

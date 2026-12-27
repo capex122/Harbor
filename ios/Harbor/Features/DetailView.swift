@@ -55,7 +55,7 @@ struct DetailView: View {
         // scripts/photos.sh photographs both ends of the page.
         .defaultScrollAnchor(ProcessInfo.processInfo.environment["HARBOR_SCROLL"] == "end" ? .bottom : nil)
         #endif
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle(meta.name)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $target) { SourcesView(meta: $0.meta, video: $0.video) }
@@ -69,10 +69,10 @@ struct DetailView: View {
 
     private var header: some View {
         RemoteImage(meta.background ?? meta.poster, side: Sizes.banner(sizeClass), placeholder: "").bannerHeight(0.36)
-            .overlay { LinearGradient(colors: [.clear, Theme.canvas], startPoint: .center, endPoint: .bottom) }
+            .fadesOut()
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(meta.name).font(.title3.bold()).lineLimit(3)
+                    Text(meta.name).font(.system(.title3, design: Theme.look.id == Look.harbor.id ? .default : Theme.look.heading).bold()).lineLimit(3)
                     FactsLine(meta: meta)
                 }
                 .padding(.horizontal)
@@ -116,7 +116,7 @@ struct DetailView: View {
         let shown = seasons.count > 1 ? all.filter { $0.season == season } : all
         return LazyVStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Episodes").font(.headline)
+                RowTitle("Episodes")
                 Spacer()
                 if seasons.count > 1 {
                     Picker("Season", selection: $season) {
@@ -136,7 +136,7 @@ struct DetailView: View {
                     .overlay(alignment: .bottom) {
                         if let p = entry?.progress[v.id], !p.isFinished { ProgressLine(value: p.fraction).padding(5) }
                     }
-                    .clipShape(.rect(cornerRadius: 8))
+                    .clipShape(.rect(cornerRadius: Theme.radius(8)))
                     .opacity(seen ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 3) {
                     Text([v.episode.map(String.init), v.title].compactMap { $0 }.joined(separator: ". ")).font(.subheadline.weight(.semibold)).lineLimit(2)
@@ -188,7 +188,7 @@ private struct FactsHeader: View {
             Text(value).font(.subheadline.bold().monospacedDigit())
             Text(label).font(.caption2).foregroundStyle(Theme.muted)
         }
-        .padding(.horizontal, 12).padding(.vertical, 7).background(Theme.surface, in: .rect(cornerRadius: 10))
+        .padding(.horizontal, 12).padding(.vertical, 7).background(Theme.surface, in: .rect(cornerRadius: Theme.radius(10)))
         .accessibilityElement(children: .combine)
     }
     private func line(_ label: String, _ names: [String]) -> some View {
@@ -215,7 +215,7 @@ private struct FactsSections: View {
     }
     private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
         let content = content()
-        return VStack(alignment: .leading, spacing: 10) { Text(title).font(.headline).accessibilityAddTraits(.isHeader); content }
+        return VStack(alignment: .leading, spacing: 10) { RowTitle(title); content }
     }
     @ViewBuilder private func peopleRow(_ people: [TitleFacts.Person]) -> some View {
         if people.contains(where: { $0.image != nil }) {
@@ -244,7 +244,7 @@ private struct FactsSections: View {
                     Button { if let u = URL(string: "https://www.youtube.com/watch?v=\(t.id)") { openURL(u) } } label: {
                         RemoteImage("https://i.ytimg.com/vi/\(t.id)/mqdefault.jpg", side: 200, placeholder: "").frame(width: 200, height: 112)
                             .overlay { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4) }
-                            .clipShape(.rect(cornerRadius: 10))
+                            .clipShape(.rect(cornerRadius: Theme.radius(10)))
                     }
                     .buttonStyle(.plain).accessibilityLabel("\(t.title), opens YouTube")
                 }
@@ -265,7 +265,7 @@ private struct FactsSections: View {
                 if label != rows.last?.0 { Divider().padding(.leading, 12) }
             }
         }
-        .background(Theme.surface, in: .rect(cornerRadius: 12))
+        .background(Theme.surface, in: .rect(cornerRadius: Theme.radius(12)))
     }
     private var awards: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -355,6 +355,6 @@ private struct SourceRow: View {
     }
     private func tag(_ s: String, filled: Bool) -> some View {
         Text(s).font(.caption2.bold()).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 3)
-            .foregroundStyle(filled ? .black : Theme.ink).background(filled ? Theme.accent : Theme.elevated, in: .rect(cornerRadius: 5))
+            .foregroundStyle(filled ? Theme.look.onAccent : Theme.ink).background(filled ? Theme.accent : Theme.elevated, in: .rect(cornerRadius: Theme.radius(5)))
     }
 }

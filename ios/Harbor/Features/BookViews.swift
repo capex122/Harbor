@@ -145,7 +145,7 @@ struct BooksView: View {
             .padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.immediately)
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Books").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Search all sources", systemImage: "magnifyingglass") { page = .search }
@@ -262,7 +262,7 @@ private struct BookShelfView: View {
             }
             .padding(.vertical)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Shelf").navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Import EPUB files", systemImage: "square.and.arrow.down") { importing = true } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.epub], allowsMultipleSelection: true) {
@@ -327,7 +327,7 @@ struct BookSearchView: View {
             }
             .padding(.vertical)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Search books").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $shown) { BookView(book: $0) }
         .task(id: query) {
@@ -381,9 +381,9 @@ struct BookView: View {
                 if let error { SourceProblem(text: error) { await load() }.padding(.horizontal) }
                 if isLoading, chapters.isEmpty { ProgressView().frame(maxWidth: .infinity) }
                 if !chapters.isEmpty {
-                    let here = shelf.places[book.id]
+                    let at = shelf.places[book.id].flatMap { ReadableBook.find($0.chapterId, in: chapters, fraction: ($0.chapterProgress ?? 0) / 100) ?? $0.chapterIndex }
                     ChapterSection(chapters: chapters.enumerated().map { i, c in
-                        ChapterLine(id: c.id, title: c.title, volume: c.volume, isRead: i < here?.chapterIndex ?? 0, isHere: here?.chapterId == c.id)
+                        ChapterLine(id: c.id, title: c.title, volume: c.volume, isRead: i < at ?? 0, isHere: i == at)
                     }, givenNewestFirst: false) { id in present(chapter: chapters.firstIndex { $0.id == id }, listen: false) }
                 }
                 if !byAuthor.isEmpty { Rail(title: "More by \(book.author)", items: byAuthor, card: card) }
@@ -392,7 +392,7 @@ struct BookView: View {
             }
             .padding(.bottom, 30)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button(shelf.favorites[book.id] == nil ? "Add to favorites" : "Remove from favorites", systemImage: shelf.favorites[book.id] == nil ? "heart" : "heart.fill") { shelf.toggleFavorite(book) }
@@ -437,7 +437,7 @@ struct BookView: View {
                         .font(.subheadline).padding(.horizontal, 16).padding(.vertical, 11)
                 }
             }
-            .background(Theme.surface.opacity(0.6), in: .rect(cornerRadius: 16)).overlay { RoundedRectangle(cornerRadius: 16).stroke(Theme.edge) }
+            .background(Theme.surface.opacity(0.6), in: .rect(cornerRadius: Theme.radius(16))).overlay { RoundedRectangle(cornerRadius: Theme.radius(16)).stroke(Theme.edge) }
         }
         .padding(.horizontal)
     }

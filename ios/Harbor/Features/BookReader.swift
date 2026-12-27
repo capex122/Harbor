@@ -80,11 +80,12 @@ struct BookReader: View {
             .overlay(alignment: .bottom) { if bars { bottom.transition(.move(edge: .bottom).combined(with: .opacity)) } }
         }
         .statusBarHidden(!bars)
+        .preferredColorScheme(prefs.book.background == .light ? .light : .dark)
         .sheet(item: $panel) { p in
-            sheet(p).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium)).presentationBackground(Theme.surface)
+            sheet(p).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium)).presentationBackground(Theme.surface).environment(\.colorScheme, Theme.scheme).fontDesign(Theme.look.text)
         }
         .onChange(of: narrator.chapter) { _, i in
-            if isListening, i != chapter { fraction = 0; startLine = nil; chapter = i; Task { await show() } }
+            if isListening, i != chapter { fraction = 0; chapter = i; Task { await show() } }
         }
         .sensoryFeedback(.success, trigger: savedMark) { _, new in new }
         .task { await load() }
@@ -118,7 +119,7 @@ struct BookReader: View {
                 if prefs.book.mode == .book { icon("chevron.backward", "Previous page") { turn(-1) } }
                 if isListening, narrator.phase == .loading { ProgressView().tint(ink).frame(width: 44, height: 44) }
                 else {
-                    icon(isListening ? narrator.phase == .speaking ? "pause.fill" : "play.fill" : "headphones", isListening ? narrator.phase == .speaking ? "Pause" : "Play" : "Listen") {
+                    icon(isListening ? narrator.phase == .speaking ? "pause.fill" : "play.fill" : "headphones", isListening ? narrator.phase == .speaking ? "Pause" : "Play" : "Listen to this chapter") {
                         if isListening { narrator.toggle() } else { Task { await startListening() } }
                     }
                     .disabled(content == nil)
@@ -175,7 +176,7 @@ struct BookReader: View {
         case .bookmarks:
             BookmarkPanel(marks: book.flatMap { shelf.marks[$0.id] } ?? []) { m in
                 panel = nil
-                guard let i = chapters.firstIndex(where: { $0.id == m.chapterId }) else { return }
+                guard let i = ReadableBook.find(m.chapterId, in: chapters) else { return }
                 if i == chapter { see(line: m.line) } else { go(i, line: m.line) }
             }
         case .settings: BookSettings()
@@ -200,9 +201,9 @@ struct BookReader: View {
     private func restore(_ b: ReadableBook) {
         struct Old: Decodable { var chapter: Int; var fraction: Double }
         if let p = shelf.places[b.id] {
-            guard let i = chapters.firstIndex(where: { $0.id == p.chapterId }) ?? p.chapterIndex.flatMap({ chapters.indices.contains($0) ? $0 : nil }) else { return }
+            guard let i = ReadableBook.find(p.chapterId, in: chapters, fraction: (p.chapterProgress ?? 0) / 100) ?? p.chapterIndex.flatMap({ chapters.indices.contains($0) ? $0 : nil }) else { return }
             chapter = i
-            fraction = (p.chapterProgress ?? 0) / 100
+            fraction = chapters[i].id == p.chapterId ? (p.chapterProgress ?? 0) / 100 : 0
             // A line is the same passage on every screen; a share of the height is not.
             if b.root == nil, let l = p.line, l > 0 { startLine = l }
         } else if case .file(let f, _) = target, let d = UserDefaults.standard.data(forKey: "book.\(f.lastPathComponent)"),
@@ -265,15 +266,21 @@ struct BookReader: View {
     }
     private func go(_ i: Int, line: Int? = nil, atEnd: Bool = false) {
         guard chapters.indices.contains(i) else { return }
-        if isListening { narrator.jump(chapter: i); return }
+        if isListening {
+            if i == narrator.chapter { narrator.jump(line: line ?? 0) } else { fraction = 0; startLine = line; narrator.jump(chapter: i, line: line) }
+            return
+        }
         fraction = atEnd ? 1 : 0
         startLine = line
         chapter = i
         save(fraction, line)
         Task { await show() }
     }
-    private func jump(_ path: String) {
-        if case .page = content, let i = chapters.firstIndex(where: { ($0.id as NSString).lastPathComponent.hasPrefix(path) }) { go(i) }
+    /// True when a tapped link leads to another chapter, which is then opened.
+    private func jump(_ link: URL) -> Bool {
+        guard let i = book?.follow(link, chapter), i != chapter else { return false }
+        go(i)
+        return true
     }
     private func tapped(_ hit: (text: String, turn: Int)?, _ x: Double) {
         if prefs.book.mode == .book, x < 0.24 || x > 0.76 { turn((x > 0.5) != isRightToLeft ? 1 : -1); return }
@@ -677,7 +684,7 @@ fileprivate struct BookPage: UIViewRepresentable {
     var remote: PageRemote
     var moved: (Double) -> Void
     var tapped: ((text: String, turn: Int)?, Double) -> Void
-    var jump: (String) -> Void
+    var jump: (URL) -> Bool
 
     fileprivate static let script = """
     window.harbor=(function(){
@@ -858,7 +865,9 @@ fileprivate struct BookPage: UIViewRepresentable {
             guard let u = a.request.url else { return decisionHandler(.cancel) }
             if a.navigationType == .linkActivated {
                 if !u.isFileURL { UIApplication.shared.open(u); return decisionHandler(.cancel) }
-                if case .page(let file) = page.content, u.lastPathComponent != file.lastPathComponent { page.jump(u.lastPathComponent); return decisionHandler(.cancel) }
+                if page.jump(u) { return decisionHandler(.cancel) }
+                // Only a mark in the open chapter is left; other files are not for reading.
+                if case .page(let file) = page.content, u.lastPathComponent != file.lastPathComponent { return decisionHandler(.cancel) }
             }
             decisionHandler(u.isFileURL || u.scheme == "about" ? .allow : .cancel)
         }

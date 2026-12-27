@@ -8,8 +8,6 @@ struct HarborApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .preferredColorScheme(.dark)
-                .tint(Theme.accent)
                 .task {
                     #if DEBUG
                     if Smoke.isRequested { await Smoke.run(); return }

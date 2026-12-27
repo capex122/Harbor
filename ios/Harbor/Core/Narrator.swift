@@ -4,8 +4,9 @@ import NaturalLanguage
 import Observation
 import UIKit
 
-/// Reads books aloud with the voices of Microsoft Edge, as the desktop does. The sound arrives in blocks of about
-/// a minute, a few at a time, so the radio can sleep between them. Without a network the phone's own voice reads on.
+/// Reads one chapter aloud with the voices of Microsoft Edge and stops at its end, as the desktop does. The sound
+/// arrives in blocks of about a minute, a few at a time, so the radio can sleep between them. Without a network the
+/// phone's own voice reads on.
 @MainActor @Observable
 final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let shared = Narrator()
@@ -45,7 +46,6 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
     @ObservationIgnored private let synth = AVSpeechSynthesizer()
     @ObservationIgnored private var current: AVSpeechUtterance?
     @ObservationIgnored private var loading: Task<Void, Never>?
-    @ObservationIgnored private var next: (index: Int, task: Task<[String], Error>)?
     private(set) var language = "en"
     @ObservationIgnored private var commandsReady = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -81,23 +81,20 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
         line = 0
         paragraphs = []
         error = nil
-        // Every chapter tries the chosen voice again.
+        // Every start tries the chosen voice again.
         onPhone = false
         notice = nil
         phase = .loading
         activate()
-        let ready = next?.index == i ? next?.task : nil
-        next = nil
         loading = Task {
             await stayAwake {
                 do {
-                    let list = self.chapters
-                    let p: [String]
-                    if let ready { p = try await ready.value } else { p = try await Self.text(book, list[i]) }
+                    let p = try await Self.text(book, self.chapters[i])
                     guard !Task.isCancelled, self.chapter == i, self.phase == .loading else { return }
-                    // A cover or an empty page has nothing to read.
-                    if p.isEmpty {
-                        if i + 1 < list.count { self.open(i + 1) } else { self.stop() }
+                    guard !p.isEmpty else {
+                        self.error = "There is nothing to read aloud in this chapter."
+                        self.phase = .paused
+                        self.publish()
                         return
                     }
                     self.paragraphs = p
@@ -106,8 +103,6 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
                     self.line = min(p.count - 1, max(0, start ?? Int(fraction * Double(p.count))))
                     if EdgeSpeech.standardVoice[self.language] == nil { self.voices = await EdgeSpeech.shared.voices() }
                     guard !Task.isCancelled, self.chapter == i, self.phase == .loading else { return }
-                    // The next chapter is fetched while this one is heard, so the locked phone never falls silent.
-                    if i + 1 < list.count { self.next = (i + 1, Task { try await Self.text(book, list[i + 1]) }) }
                     self.speak()
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -152,14 +147,13 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
     private func restartLine() { if phase == .speaking || phase == .loading { silence(); speak() } else { silence() } }
     func skip(_ by: Int) {
         guard book != nil, !paragraphs.isEmpty else { return }
-        let target = line + by
-        if target >= paragraphs.count { open(chapter + 1); return }
-        if target < 0 { if chapter > 0 { open(chapter - 1) } else { line = 0; restartLine() }; return }
-        line = target
+        // Stays in the chapter: at the end there is nothing to skip to.
+        guard line + by < paragraphs.count else { return }
+        line = max(0, line + by)
         restartLine()
         remember()
     }
-    func jump(chapter i: Int) { open(i) }
+    func jump(chapter i: Int, line: Int? = nil) { open(i, line: line) }
     func jump(line i: Int) {
         guard paragraphs.indices.contains(i) else { return }
         line = i
@@ -170,8 +164,6 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
         guard book != nil else { return }
         remember()
         loading?.cancel()
-        next?.task.cancel()
-        next = nil
         silence()
         forgetSound()
         book = nil
@@ -205,10 +197,12 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
         func close() { if !open.lines.isEmpty { out.append(open) }; open = Block(lines: [], texts: []); size = 0 }
         for (i, p) in paragraphs.enumerated() {
             for part in split(p, limit: 3000) {
-                if size > 0, size + part.utf8.count > limit { close() }
+                // A line of stars has no sound, and the service answers a block without any with an error.
+                let isSilent = !part.contains { $0.isLetter || $0.isNumber }
+                if size > 0, !isSilent, size + part.utf8.count > limit { close() }
                 open.lines.append(i)
                 open.texts.append(part)
-                size += part.utf8.count
+                if !isSilent { size += part.utf8.count }
             }
         }
         close()
@@ -252,7 +246,7 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
         follow()
         publish()
     }
-    private func load(_ b: Int, again: Bool = true) {
+    private func load(_ b: Int, attempt: Int = 1) {
         waiting?.cancel()
         phase = .loading
         player = nil
@@ -277,8 +271,12 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
                 } catch {
                     guard !Task.isCancelled, self.block == b else { return }
                     self.clips = [:]
-                    // Sound that was asked for ahead may have failed during a short loss of the network.
-                    if self.phase != .loading { self.block = -1 } else if again { self.load(b, again: false) } else { self.useThePhone() }
+                    if self.phase != .loading { self.block = -1 } else if attempt < 4 {
+                        // The network may be gone for a moment, and the service refuses calls that come too fast.
+                        if attempt > 1 { try? await Task.sleep(for: .seconds(attempt == 2 ? 1 : 4)) }
+                        guard !Task.isCancelled, self.block == b else { return }
+                        if self.phase == .loading { self.load(b, attempt: attempt + 1) } else { self.block = -1 }
+                    } else { self.useThePhone() }
                 }
             }
         }
@@ -294,16 +292,12 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
         clips[b] = t
         return t
     }
-    /// Three blocks at once when the next one is missing, so the radio works in short bursts.
+    /// Three blocks at once when the next one is missing, so the radio works in short bursts. Never beyond the chapter.
     private func fetchAhead(of b: Int) {
         clips = clips.filter { $0.key >= b }
         if b + 1 < blocks.count, clips[b + 1] == nil {
             var last = clips[b]
             for n in (b + 1)..<min(b + 4, blocks.count) { last = fetch(n, after: last) }
-        }
-        if b + 2 >= blocks.count, let task = next?.task {
-            let voice = voiceId
-            Task { if let first = Self.blocks(try await task.value).first { _ = try await EdgeSpeech.shared.clip(first.texts, voice: voice) } }
         }
     }
     /// Moves the marked paragraph along. Sleeps until the next one starts instead of asking the player all the time.
@@ -331,10 +325,8 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
         }
     }
     private func endOfChapter() {
-        if chapter + 1 < chapters.count { open(chapter + 1) } else {
-            line = max(0, paragraphs.count - 1)
-            stop()
-        }
+        line = max(0, paragraphs.count - 1)
+        stop()
     }
 
     // MARK: The phone's own voice
@@ -349,7 +341,7 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
             return
         }
         onPhone = true
-        notice = "Microsoft's voices could not be reached. The phone's voice reads until the next chapter."
+        notice = "Microsoft's voices could not be reached. The phone's voice reads this chapter instead."
         speakOnPhone()
     }
     private func speakOnPhone() {

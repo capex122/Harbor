@@ -1,10 +1,11 @@
 import SwiftUI
 
-enum Route: String, Hashable { case addons, settings, calendar, manga, books, music }
+enum Route: String, Hashable { case addons, settings, calendar, manga, books, music, themes }
 
 struct RootView: View {
-    enum Tab: String { case home, search, live, library, more }
-    @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["HARBOR_TAB"] ?? "") ?? .home
+    typealias Tab = Navigator.Tab
+    @State private var nav = Navigator.shared
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var player = PlayerController.shared
     @State private var pendingAddon: String?
     #if DEBUG
@@ -12,14 +13,23 @@ struct RootView: View {
     #endif
     @State private var installError: String?
 
+    private var side: CGFloat? { sizeClass == .regular ? Theme.look.side : nil }
+
     var body: some View {
-        TabView(selection: $tab) {
-            Page(.home) { HomeView() }.tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
-            Page(.search) { SearchView() }.tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
-            Page(.live) { LiveView() }.tabItem { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }.tag(Tab.live)
-            Page(.library) { LibraryView() }.tabItem { Label("Library", systemImage: "bookmark.fill") }.tag(Tab.library)
-            Page(.more) { MoreView() }.tabItem { Label("More", systemImage: "square.grid.2x2.fill") }.tag(Tab.more)
+        HStack(spacing: 0) {
+            if let side { SideMenu(width: side) }
+            TabView(selection: $nav.tab) {
+                Page(.home) { HomeView() }.tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
+                Page(.search) { SearchView() }.tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
+                Page(.live) { LiveView() }.tabItem { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }.tag(Tab.live)
+                Page(.library) { LibraryView() }.tabItem { Label("Library", systemImage: "bookmark.fill") }.tag(Tab.library)
+                Page(.more) { MoreView() }.tabItem { Label("More", systemImage: "square.grid.2x2.fill") }.tag(Tab.more)
+            }
         }
+        .preferredColorScheme(Theme.scheme)
+        .tint(Theme.accent)
+        .fontDesign(Theme.look.text)
+        .foregroundStyle(Theme.ink)
         .fullScreenCover(isPresented: $player.isPresented) { PlayerView() }
         #if DEBUG
         .task {
@@ -51,40 +61,44 @@ struct RootView: View {
 
 /// One tab with its own navigation stack.
 private struct Page<Content: View>: View {
-    @State private var path: NavigationPath
+    private let tab: Navigator.Tab
     private let content: Content
+    @State private var nav = Navigator.shared
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var hidesBar: Bool { Theme.look.menu != .system }
 
-    init(_ tab: RootView.Tab, @ViewBuilder _ content: () -> Content) {
-        var p = NavigationPath()
-        #if DEBUG
-        // scripts/smoke.sh opens screens this way to photograph them.
-        let env = ProcessInfo.processInfo.environment
-        if env["HARBOR_TAB"] == tab.rawValue, let open = env["HARBOR_OPEN"], !open.isEmpty, Smoke.demo == nil {
-            if let r = Route(rawValue: open) { p.append(r) }
-            else { p.append(Meta(id: open, type: env["HARBOR_TYPE"] ?? "movie", name: "")) }
-        }
-        #endif
-        _path = State(initialValue: p)
+    init(_ tab: Navigator.Tab, @ViewBuilder _ content: () -> Content) {
+        self.tab = tab
         self.content = content()
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            content
-                .navigationDestination(for: Meta.self) { DetailView(preview: $0) }
-                .navigationDestination(for: CatalogRef.self) { CatalogView(ref: $0) }
+        NavigationStack(path: nav.path(tab)) {
+            content.toolbar(hidesBar ? .hidden : .automatic, for: .tabBar)
+                .navigationDestination(for: Meta.self) { DetailView(preview: $0).toolbar(hidesBar ? .hidden : .automatic, for: .tabBar) }
+                .navigationDestination(for: CatalogRef.self) { CatalogView(ref: $0).toolbar(hidesBar ? .hidden : .automatic, for: .tabBar) }
                 .navigationDestination(for: Route.self) { r in
-                    switch r {
-                    case .addons: AddonsView()
-                    case .settings: SettingsView()
-                    case .calendar: CalendarView()
-                    case .manga: MangaHomeView()
-                    case .books: BooksView()
-                    case .music: MusicView()
+                    Group {
+                        switch r {
+                        case .addons: AddonsView()
+                        case .settings: SettingsView()
+                        case .calendar: CalendarView()
+                        case .manga: MangaHomeView()
+                        case .books: BooksView()
+                        case .music: MusicView()
+                        case .themes: ThemesView()
+                        }
                     }
+                    .toolbar(hidesBar ? .hidden : .automatic, for: .tabBar)
                 }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { NarratorBar(); MiniPlayer() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                NarratorBar()
+                MiniPlayer()
+                if sizeClass != .regular || Theme.look.side == nil { BottomMenu() }
+            }
+        }
     }
 }
 
@@ -99,6 +113,7 @@ struct MoreView: View {
             Section {
                 row("Calendar", "calendar", .calendar)
                 row("Addons", "puzzlepiece.extension", .addons)
+                row("Themes", "paintpalette", .themes)
                 row("Settings", "gearshape", .settings)
             }
         }

@@ -42,7 +42,7 @@ struct HomeView: View {
             }
             .padding(.bottom, 24)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Harbor")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(filter.rawValue)|\(store.enabled.count)") {
@@ -90,16 +90,15 @@ struct HomeView: View {
 
     private var continueRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Continue watching").font(.headline).padding(.horizontal)
+            RowTitle("Continue watching").padding(.horizontal)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(library.continueWatching.prefix(20)) { e in
                         NavigationLink(value: e.meta) {
                             VStack(alignment: .leading, spacing: 6) {
                                 RemoteImage(e.background ?? e.poster, side: 230).frame(width: 230, height: 130)
-                                    .background(Theme.surface)
                                     .overlay(alignment: .bottom) { ProgressLine(value: e.current?.fraction ?? 0).padding(8) }
-                                    .clipShape(.rect(cornerRadius: 12))
+                                    .pictureFrame(12)
                                 Text(e.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                                 Text(e.episodeLabel ?? remaining(e)).font(.caption).foregroundStyle(Theme.muted)
                             }
@@ -126,21 +125,34 @@ private struct HeroView: View {
     var meta: Meta
     @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
+        let l = Theme.look, card = RoundedRectangle(cornerRadius: Theme.radius(18))
         NavigationLink(value: meta) {
-            RemoteImage(meta.background ?? meta.poster, side: Sizes.banner(sizeClass), placeholder: "").bannerHeight(0.42)
-                .overlay {
-                    LinearGradient(colors: [.clear, Theme.canvas.opacity(0.35), Theme.canvas], startPoint: .top, endPoint: .bottom)
+            if l.cardHero {
+                picture.overlay {
+                    LinearGradient(stops: [.init(color: Theme.surface.opacity(0.96), location: 0), .init(color: Theme.surface.opacity(0.7), location: 0.3), .init(color: .clear, location: 0.75)],
+                                   startPoint: .bottom, endPoint: .top)
                 }
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(meta.name).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.7)
-                        FactsLine(meta: meta)
-                    }
-                    .multilineTextAlignment(.leading)
-                    .padding()
-                }
+                .overlay(alignment: .bottomLeading) { copy }
+                .clipShape(card)
+                .overlay { card.stroke(l.edge) }
+                .shadow(color: .black.opacity(l.shadows ? 0.16 : 0), radius: l.shadows ? 14 : 0, y: l.shadows ? 8 : 0)
+                .padding(.horizontal).padding(.top, 6)
+            } else {
+                picture.fadesOut().overlay(alignment: .bottomLeading) { copy }
+            }
         }
         .buttonStyle(.plain)
+    }
+    private var picture: some View {
+        RemoteImage(meta.background ?? meta.poster, side: Sizes.banner(sizeClass), placeholder: "").bannerHeight(0.42)
+    }
+    private var copy: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(meta.name).font(.system(.title2, design: Theme.look.id == Look.harbor.id ? .default : Theme.look.heading).bold()).lineLimit(2).minimumScaleFactor(0.7)
+            FactsLine(meta: meta)
+        }
+        .multilineTextAlignment(.leading)
+        .padding()
     }
 }
 
@@ -170,8 +182,7 @@ struct PosterCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 RemoteImage(meta.poster, side: 250)
                     .aspectRatio(2 / 3, contentMode: .fit)
-                    .background(Theme.surface)
-                    .clipShape(.rect(cornerRadius: 10))
+                    .pictureFrame()
                 Text(meta.name).font(.caption.weight(.medium)).lineLimit(1)
             }
             .frame(width: inGrid ? nil : Sizes.poster(sizeClass))
@@ -197,7 +208,7 @@ private struct CatalogRow: View {
             VStack(alignment: .leading, spacing: 10) {
                 NavigationLink(value: ref) {
                     HStack(spacing: 5) {
-                        Text(ref.title).font(.headline)
+                        RowTitle(ref.title)
                         Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Theme.muted)
                     }
                     .frame(minHeight: 32).contentShape(.rect)
@@ -207,7 +218,7 @@ private struct CatalogRow: View {
                     LazyHStack(spacing: 12) {
                         if items.isEmpty {
                             ForEach(0..<8, id: \.self) { _ in
-                                RoundedRectangle(cornerRadius: 10).fill(Theme.surface).frame(width: Sizes.poster(sizeClass), height: Sizes.poster(sizeClass) * 1.5)
+                                RoundedRectangle(cornerRadius: Theme.radius(10)).fill(Theme.surface).frame(width: Sizes.poster(sizeClass), height: Sizes.poster(sizeClass) * 1.5)
                                     .frame(maxHeight: .infinity, alignment: .top)
                             }
                         }
@@ -241,7 +252,7 @@ struct CatalogView: View {
             if isLoading { ProgressView().padding() }
             if items.isEmpty, !isLoading, let error { Message(title: "Could not load", icon: "wifi.slash", text: error) }
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle(ref.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -311,7 +322,7 @@ struct SearchView: View {
                 if isSearching { ProgressView().frame(maxWidth: .infinity).padding() }
                 ForEach(groups, id: \.title) { g in
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(g.title).font(.headline).padding(.horizontal)
+                        RowTitle(g.title).padding(.horizontal)
                         ScrollView(.horizontal) {
                             LazyHStack(spacing: 12) { ForEach(g.items) { PosterCard(meta: $0) } }.padding(.horizontal)
                         }
@@ -325,7 +336,7 @@ struct SearchView: View {
             }
             .padding(.vertical)
         }
-        .background(Theme.canvas)
+        .backdrop()
         .navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, anime")
         .autocorrectionDisabled()

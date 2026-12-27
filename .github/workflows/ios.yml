@@ -94,7 +94,7 @@ jobs:
         shell: bash {0}
 
   play:
-    name: Playback, ${{ matrix.route }}
+    name: Playback, ${{ matrix.route }} ${{ matrix.try }}
     needs: [clips, build]
     runs-on: macos-26-intel
     timeout-minutes: 45
@@ -102,6 +102,10 @@ jobs:
       fail-fast: false
       matrix:
         route: [software, native]
+        try: [1]
+        include:
+          - { route: native, try: 2 }
+          - { route: native, try: 3 }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -126,7 +130,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playback-${{ matrix.route }}
+          name: playback-${{ matrix.route }}-${{ matrix.try }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 

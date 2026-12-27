@@ -17,9 +17,18 @@ rm -f "$out/warmup.png"
 play() {
   local dir="$out/$route" end=$((SECONDS + 660)) name
   mkdir -p "$dir"
-  rm -f "$data/smoke.json" "$data/shot" "$data/library.json"
+  rm -f "$data/smoke.json" "$data/shot" "$data/hang" "$data/library.json"
   SIMCTL_CHILD_HARBOR_ROUTE=$route SIMCTL_CHILD_HARBOR_SMOKE=http://127.0.0.1:8099 \
     xcrun simctl launch --stdout="$dir/app.log" --stderr="$dir/engine.log" "$udid" $id
+  # Beside the loop below, which waits for screenshots.
+  while sleep 0.5; do
+    [ -f "$data/hang" ] || continue
+    rm -f "$data/hang"
+    n=$((${n:-0} + 1))
+    pid=$(pgrep -nf "Harbor.app/Harbor") && sample "$pid" 2 -file "$dir/hang-$n.txt" >/dev/null 2>&1
+    { date; uptime; ps -Ao pcpu,stat,comm -r | head -12; } >"$dir/hang-$n-machine.txt"
+  done &
+  local watcher=$!
   while [ ! -f "$data/smoke.json" ] && [ $SECONDS -lt $end ]; do
     if [ -f "$data/shot" ]; then
       name=$(cat "$data/shot")
@@ -28,6 +37,7 @@ play() {
     fi
     sleep 0.2
   done
+  kill $watcher 2>/dev/null
   xcrun simctl terminate "$udid" $id
   if [ ! -f "$data/smoke.json" ]; then
     echo "FAIL $route: the playback test did not finish."

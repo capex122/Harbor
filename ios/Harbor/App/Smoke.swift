@@ -68,6 +68,23 @@ enum Smoke {
         try? await Task.sleep(for: .milliseconds(700))
     }
 
+    /// Asks scripts/smoke.sh to record what the app is waiting for whenever the main thread stops answering.
+    private nonisolated static func watchMainThread() {
+        Thread.detachNewThread {
+            let file = URL.documentsDirectory.appending(path: "hang")
+            while true {
+                let answer = DispatchSemaphore(value: 0), began = Date()
+                DispatchQueue.main.async { answer.signal() }
+                if answer.wait(timeout: .now() + 4) == .timedOut {
+                    log("HANG began")
+                    try? Data().write(to: file)
+                    answer.wait()
+                    log("HANG ended after \(Date().timeIntervalSince(began)) s")
+                }
+                Thread.sleep(forTimeInterval: 1)
+            }
+        }
+    }
     private nonisolated static func log(_ line: String) {
         fputs("\(Date().formatted(.iso8601.time(includingFractionalSeconds: true))) \(line)\n", stderr)
     }
@@ -97,6 +114,7 @@ enum Smoke {
     static func run() async {
         guard let base = env["HARBOR_SMOKE"] else { return }
         EngineLog.handler = { log($0) }
+        watchMainThread()
         AppSettings.shared.subtitleLanguage = "en"
         AppSettings.shared.subtitlesOn = true
         AppSettings.shared.autoplayNext = false

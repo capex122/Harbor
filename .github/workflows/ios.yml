@@ -89,7 +89,7 @@ jobs:
         run: |
           xcodebuild test-without-building -xctestrun build/Build/Products/*.xctestrun -destination "id=$udid" > test.log 2>&1
           code=$?
-          grep -E "error:|Test Case.*(passed|failed|skipped)|Executed" test.log
+          grep -E "error:|^BOOK|^NARRATION|Test Case.*(passed|failed|skipped)|Executed" test.log
           exit $code
         shell: bash {0}
 
@@ -131,7 +131,7 @@ jobs:
           if-no-files-found: ignore
 
   photos:
-    name: Photos, ${{ matrix.device }}
+    name: Photos, ${{ matrix.device }} ${{ matrix.part }}
     needs: build
     runs-on: macos-26-intel
     timeout-minutes: 60
@@ -139,6 +139,7 @@ jobs:
       fail-fast: false
       matrix:
         device: [iPhone, iPad]
+        part: [screens, themes]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -157,11 +158,11 @@ jobs:
         timeout-minutes: 40
         run: |
           xcrun simctl install "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app
-          bash scripts/photos.sh "$udid" "$RUNNER_TEMP/out"
+          bash scripts/photos.sh "$udid" "$RUNNER_TEMP/out" ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: photos-${{ matrix.device }}
+          name: photos-${{ matrix.device }}-${{ matrix.part }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 

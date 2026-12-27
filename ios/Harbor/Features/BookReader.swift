@@ -235,7 +235,8 @@ struct BookReader: View {
 
     private func startListening() async {
         guard let book else { return }
-        let line = tracked ?? (fraction > 0 || startLine != nil ? await topLine() : nil)
+        var line = tracked
+        if line == nil, fraction > 0 || startLine != nil { line = await topLine() }
         narrator.start(book, chapters, chapter: chapter, fraction: fraction, line: line)
     }
     private func topLine() async -> Int? {

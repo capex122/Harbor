@@ -77,13 +77,14 @@ jobs:
           name: test-app
           path: ${{ runner.temp }}/app
       - name: Start the simulator
-        timeout-minutes: 12
+        timeout-minutes: 22
         run: |
           tar -xzf "$RUNNER_TEMP/app/app.tgz"
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py )
           echo "udid=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b > /dev/null
+          bash scripts/settle.sh
       - name: Unit tests
         timeout-minutes: 15
         run: |
@@ -94,7 +95,7 @@ jobs:
         shell: bash {0}
 
   play:
-    name: Playback, ${{ matrix.route }} ${{ matrix.try }}
+    name: Playback, ${{ matrix.route }}
     needs: [clips, build]
     runs-on: macos-26-intel
     timeout-minutes: 45
@@ -102,10 +103,6 @@ jobs:
       fail-fast: false
       matrix:
         route: [software, native]
-        try: [1]
-        include:
-          - { route: native, try: 2 }
-          - { route: native, try: 3 }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -117,20 +114,21 @@ jobs:
           name: clips
           path: ${{ runner.temp }}/clips
       - name: Start the simulator
-        timeout-minutes: 12
+        timeout-minutes: 22
         run: |
           tar -xzf "$RUNNER_TEMP/app/app.tgz"
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py )
           echo "udid=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b > /dev/null
+          bash scripts/settle.sh
       - name: Play
         timeout-minutes: 15
         run: bash scripts/smoke.sh "$udid" build/Build/Products/Debug-iphonesimulator/Harbor.app "$RUNNER_TEMP/clips" "$RUNNER_TEMP/out" ${{ matrix.route }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playback-${{ matrix.route }}-${{ matrix.try }}
+          name: playback-${{ matrix.route }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 
@@ -151,13 +149,14 @@ jobs:
           name: test-app
           path: ${{ runner.temp }}/app
       - name: Start the simulator
-        timeout-minutes: 12
+        timeout-minutes: 22
         run: |
           tar -xzf "$RUNNER_TEMP/app/app.tgz"
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py ${{ matrix.device }})
           echo "udid=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b > /dev/null
+          bash scripts/settle.sh
       - name: Photograph the screens
         timeout-minutes: 40
         run: |

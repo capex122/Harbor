@@ -17,6 +17,11 @@ photo() {
     limit sips -z 60 30 -s format bmp "$out/screen-$1.png" --out "$out/small.bmp" >/dev/null 2>&1
     python3 "$(dirname "$0")/is-drawn.py" "$out/small.bmp" && break
     echo "$1 is still black, try $try"
+    # What the app is waiting for tells a hang from a slow machine.
+    if [ $try = 2 ]; then
+      pid=$(pgrep -nf "Harbor.app/Harbor") && ps -o pid,stat,time,etime -p "$pid" && limit sample "$pid" 2 -file "$out/hang-$1.txt" >/dev/null 2>&1
+      uptime
+    fi
     sleep 10
   done
   limit xcrun simctl terminate "$udid" $id

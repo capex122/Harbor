@@ -271,9 +271,9 @@ final class Narrator: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelega
                 } catch {
                     guard !Task.isCancelled, self.block == b else { return }
                     self.clips = [:]
-                    if self.phase != .loading { self.block = -1 } else if attempt < 4 {
+                    if self.phase != .loading { self.block = -1 } else if attempt < 3 {
                         // The network may be gone for a moment, and the service refuses calls that come too fast.
-                        if attempt > 1 { try? await Task.sleep(for: .seconds(attempt == 2 ? 1 : 4)) }
+                        if attempt > 1 { try? await Task.sleep(for: .seconds(1)) }
                         guard !Task.isCancelled, self.block == b else { return }
                         if self.phase == .loading { self.load(b, attempt: attempt + 1) } else { self.block = -1 }
                     } else { self.useThePhone() }

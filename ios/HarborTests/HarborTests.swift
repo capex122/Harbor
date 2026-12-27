@@ -255,30 +255,6 @@ final class HarborTests: XCTestCase {
         XCTAssertEqual(Narrator.language(["Il faisait beau ce matin et les enfants jouaient dans le jardin."]), "fr")
     }
 
-    /// Where the wait before the first word comes from: Microsoft's answer or the start of the sound.
-    @MainActor func testNarrationTimes() async throws {
-        func now() -> Double { ProcessInfo.processInfo.systemUptime }
-        for i in 1...8 {
-            var t = now()
-            let c: EdgeSpeech.Clip
-            do { c = try await EdgeSpeech.shared.clip(["Line \(i) at \(Int(Date().timeIntervalSince1970)).", "Two."], voice: "en-US-AvaNeural") } catch {
-                print("TIMES", i, "no answer after", now() - t, error)
-                continue
-            }
-            let answer = now() - t
-            t = now()
-            let p = try AVAudioPlayer(contentsOf: c.file)
-            let made = now() - t
-            t = now()
-            p.prepareToPlay()
-            let ready = now() - t
-            t = now()
-            p.play()
-            print("TIMES", i, "answer", answer, "player", made, "prepare", ready, "play", now() - t)
-            p.stop()
-        }
-    }
-
     @MainActor func testNarrationStaysInTheChapter() async throws {
         final class Box: @unchecked Sendable { var ids: Set<String> = [] }
         let asked = Box()

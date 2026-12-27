@@ -72,11 +72,17 @@ actor EdgeSpeech {
     func speak(_ text: String, voice: String) async throws -> (Data, [Word]) {
         if let old = idle {
             idle = nil
-            if -old.since.timeIntervalSinceNow < 20, let r = try? await turn(old.socket, text, voice, patience: 6) { return r }
+            if -old.since.timeIntervalSinceNow < 20, let r = try? await turn(old.socket, text, voice, patience: 4) { return r }
             old.socket.cancel()
             try Task.checkCancellation()
         }
+        #if DEBUG
+        let began = Date()
+        #endif
         do { return try await turn(connect(), text, voice) } catch {
+            #if DEBUG
+            print("EDGE no answer after \(Date().timeIntervalSince(began)) s: \(error)")
+            #endif
             try Task.checkCancellation()
             guard await correctClock() else { throw error }
             return try await turn(connect(), text, voice)
@@ -99,7 +105,7 @@ actor EdgeSpeech {
     }
 
     /// One text and its answer. The connection is kept for the next text when all went well.
-    private func turn(_ socket: URLSessionWebSocketTask, _ text: String, _ voice: String, patience: Double = 15) async throws -> (Data, [Word]) {
+    private func turn(_ socket: URLSessionWebSocketTask, _ text: String, _ voice: String, patience: Double = 8) async throws -> (Data, [Word]) {
         // A socket that stays open without an answer reports nothing by itself. Long speech on a slow network is fine
         // as long as something arrives.
         func watch(_ seconds: Double) -> Task<Void, Error> { Task { try await Task.sleep(for: .seconds(seconds)); socket.cancel() } }
@@ -114,7 +120,7 @@ actor EdgeSpeech {
             while true {
                 let message = try await socket.receive()
                 watchdog.cancel()
-                watchdog = watch(12)
+                watchdog = watch(8)
                 switch message {
                 case .data(let d): if let a = Self.audio(in: d) { sound.append(a) }
                 case .string(let s):
@@ -214,11 +220,11 @@ actor EdgeSpeech {
         Files.save(Kept(at: Date(), voices: list), "edge-voices.json")
         return list
     }
-    private func voiceRequest() -> URLRequest {
-        URLRequest(url: URL(string: "https://\(Self.host)/voices/list?trustedclienttoken=\(Self.client)&Sec-MS-GEC=\(token)&Sec-MS-GEC-Version=\(Self.version)")!, timeoutInterval: 15)
+    private func voiceRequest(timeout: Double = 15) -> URLRequest {
+        URLRequest(url: URL(string: "https://\(Self.host)/voices/list?trustedclienttoken=\(Self.client)&Sec-MS-GEC=\(token)&Sec-MS-GEC-Version=\(Self.version)")!, timeoutInterval: timeout)
     }
     private func correctClock() async -> Bool {
-        var r = voiceRequest()
+        var r = voiceRequest(timeout: 4)
         identify(&r)
         guard let (_, answer) = try? await session.data(for: r), let date = (answer as? HTTPURLResponse)?.value(forHTTPHeaderField: "Date") else { return false }
         let f = DateFormatter()

@@ -89,7 +89,7 @@ jobs:
         run: |
           xcodebuild test-without-building -xctestrun build/Build/Products/*.xctestrun -destination "id=$udid" > test.log 2>&1
           code=$?
-          grep -E "error:|^BOOK|^NARRATION|^TIMES|Test Case.*(passed|failed|skipped)|Executed" test.log
+          grep -E "error:|^BOOK|^NARRATION|^EDGE|Test Case.*(passed|failed|skipped)|Executed" test.log
           exit $code
         shell: bash {0}
 

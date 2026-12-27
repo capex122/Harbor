@@ -8,7 +8,7 @@ mkdir -p "$out"
 limit() { perl -e 'alarm shift; exec @ARGV' 60 "$@"; }
 photo() {
   SIMCTL_CHILD_HARBOR_TAB=$2 SIMCTL_CHILD_HARBOR_OPEN=${3:-} SIMCTL_CHILD_HARBOR_TYPE=${4:-movie} SIMCTL_CHILD_HARBOR_QUERY=dune \
-    SIMCTL_CHILD_HARBOR_PANEL=${6:-} SIMCTL_CHILD_HARBOR_MODE=${7:-} limit xcrun simctl launch "$udid" $id "${server[@]}" >/dev/null
+    SIMCTL_CHILD_HARBOR_PANEL=${6:-} SIMCTL_CHILD_HARBOR_MODE=${7:-} limit xcrun simctl launch "$udid" $id ${server[@]+"${server[@]}"} >/dev/null
   sleep ${5:-9}
   # The first start of a fresh simulator can stay black for long.
   for try in 1 2 3 4 5 6; do

@@ -13,9 +13,9 @@ photo() {
   # The first start of a fresh simulator can stay black for long.
   for try in 1 2 3 4 5 6 7 8; do
     limit xcrun simctl io "$udid" screenshot "$out/screen-$1.png" >/dev/null 2>&1
+    rm -f "$out/small.bmp"
     limit sips -z 60 30 -s format bmp "$out/screen-$1.png" --out "$out/small.bmp" >/dev/null 2>&1
-    # Rows run from the bottom up; the home bar and the top seventh with the clock are left out.
-    python3 -c 'import sys; d = open(sys.argv[1], "rb").read()[138:]; sys.exit(max(d[len(d) // 15 : len(d) * 6 // 7], default=0) < 60)' "$out/small.bmp" && break
+    python3 "$(dirname "$0")/is-drawn.py" "$out/small.bmp" && break
     echo "$1 is still black, try $try"
     sleep 10
   done

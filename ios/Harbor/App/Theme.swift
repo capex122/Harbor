@@ -37,6 +37,12 @@ extension View {
     func pictureFrame(_ corner: CGFloat = 10) -> some View { modifier(PictureFrame(corner: corner)) }
 }
 
+/// Heading or explanation of a part of a list.
+struct SectionNote<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View { Group { content }.foregroundStyle(Theme.muted) }
+}
+
 private struct PictureFrame: ViewModifier {
     var corner: CGFloat
     func body(content: Content) -> some View {

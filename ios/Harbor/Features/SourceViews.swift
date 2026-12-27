@@ -14,11 +14,11 @@ struct SourcesManager: View {
         List {
             Section {
                 Button("Add a repository or website", systemImage: "plus") { adding = true }
-            } footer: {
+            } footer: { SectionNote {
                 Text(media == .manga
                     ? "Harbor and Mangayomi repositories and website configs from the desktop work here too."
                     : "Harbor eBook repositories and website configs from the desktop work here too.")
-            }
+            } }
             .listRowBackground(Theme.surface)
             if !mine.isEmpty {
                 Section {
@@ -26,11 +26,11 @@ struct SourcesManager: View {
                         Toggle(isOn: .init(get: { r.isOn }, set: { store.setOn(r, $0) })) { SourceLabel(name: r.name, icon: r.icon, lang: r.lang) }
                             .swipeActions { Button("Remove", role: .destructive) { store.remove(r) } }
                     }
-                } header: { Text("Installed") } footer: { Text("Swipe left to remove a source.") }
+                } header: { SectionNote { Text("Installed") } } footer: { SectionNote { Text("Swipe left to remove a source.") } }
                 .listRowBackground(Theme.surface)
             }
             if !repos.isEmpty {
-                Section("Repositories") {
+                Section(header: SectionNote { Text("Repositories") }) {
                     ForEach(repos, id: \.self) { url in
                         NavigationLink { RepoView(media: media, address: url) } label: { Text(URL(string: url)?.host() ?? url).lineLimit(1) }
                     }
@@ -55,9 +55,9 @@ private struct AddSource: View {
                 Section {
                     TextField("https://…/index.json", text: $text, axis: .vertical).lineLimit(1...8)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                } footer: {
+                } footer: { SectionNote {
                     Text("The address of a repository, or the text of a website config. A source is a small program by someone else. It runs shut off from the rest of the app, but only add addresses you trust.")
-                }
+                } }
             }
             .navigationTitle("Add sources").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -97,7 +97,7 @@ struct RepoView: View {
                     Section {
                         let added = store.record(media, site.id) != nil
                         Button(added ? "Added" : "Add \(site.name)", systemImage: added ? "checkmark" : "plus") { store.add(site) }.disabled(added)
-                    } footer: { Text(site.baseUrl ?? "") }
+                    } footer: { SectionNote { Text(site.baseUrl ?? "") } }
                     .listRowBackground(Theme.surface)
                 }
                 if langs.count > 1 {

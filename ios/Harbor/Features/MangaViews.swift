@@ -189,7 +189,8 @@ struct MangaHomeView: View {
     @ViewBuilder private var start: some View {
         ZStack(alignment: .bottomLeading) {
             Color.clear.overlay(alignment: .trailing) { Image("manga-hero").resizable().aspectRatio(contentMode: .fill).frame(height: 420, alignment: .trailing) }.clipped()
-                .opacity(0.8).fadesOut(from: 0)
+                .opacity(Theme.look.isLight ? 0.5 : 0.8).fadesOut(from: 0)
+                .mask { LinearGradient(colors: [.black.opacity(Theme.look.isLight ? 0.15 : 0.6), .black], startPoint: .leading, endPoint: .trailing) }
             VStack(alignment: .leading, spacing: 12) {
                 Text("Manga").font(.caption.weight(.semibold)).textCase(.uppercase).kerning(1.6).foregroundStyle(Theme.accent)
                 Text("Enable manga sources").font(.system(.title, design: Theme.look.heading).weight(.medium))

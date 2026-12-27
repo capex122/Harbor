@@ -72,7 +72,7 @@ actor EdgeSpeech {
     func speak(_ text: String, voice: String) async throws -> (Data, [Word]) {
         if let old = idle {
             idle = nil
-            if -old.since.timeIntervalSinceNow < 20, let r = try? await turn(old.socket, text, voice) { return r }
+            if -old.since.timeIntervalSinceNow < 20, let r = try? await turn(old.socket, text, voice, patience: 6) { return r }
             old.socket.cancel()
             try Task.checkCancellation()
         }
@@ -99,18 +99,23 @@ actor EdgeSpeech {
     }
 
     /// One text and its answer. The connection is kept for the next text when all went well.
-    private func turn(_ socket: URLSessionWebSocketTask, _ text: String, _ voice: String) async throws -> (Data, [Word]) {
-        // A socket that stays open without an answer reports nothing by itself.
-        let watchdog = Task { try await Task.sleep(for: .seconds(45)); socket.cancel() }
-        defer { watchdog.cancel() }
+    private func turn(_ socket: URLSessionWebSocketTask, _ text: String, _ voice: String, patience: Double = 15) async throws -> (Data, [Word]) {
+        // A socket that stays open without an answer reports nothing by itself. Long speech on a slow network is fine
+        // as long as something arrives.
+        func watch(_ seconds: Double) -> Task<Void, Error> { Task { try await Task.sleep(for: .seconds(seconds)); socket.cancel() } }
         return try await withTaskCancellationHandler {
+            var watchdog = watch(patience)
+            defer { watchdog.cancel() }
             let now = Self.timestamp()
             try await socket.send(.string("X-Timestamp:\(now)\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n"
                 + #"{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":false,"wordBoundaryEnabled":true},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"# + "\r\n"))
             try await socket.send(.string("X-RequestId:\(Self.id())\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:\(now)Z\r\nPath:ssml\r\n\r\n" + Self.ssml(text, voice: voice)))
             var sound = Data(), words: [Word] = []
             while true {
-                switch try await socket.receive() {
+                let message = try await socket.receive()
+                watchdog.cancel()
+                watchdog = watch(12)
+                switch message {
                 case .data(let d): if let a = Self.audio(in: d) { sound.append(a) }
                 case .string(let s):
                     if s.contains("Path:audio.metadata") { words += Self.words(in: s) }

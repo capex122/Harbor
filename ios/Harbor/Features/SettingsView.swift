@@ -11,7 +11,7 @@ struct SettingsView: View {
         Form {
             Group {
                 HarborAccountSection()
-                Section("Stremio account") {
+                Section(header: SectionNote { Text("Stremio account") }) {
                     if account.isSignedIn {
                         LabeledContent("Signed in", value: account.email ?? "")
                         Button(account.isSyncing ? "Syncing" : "Sync now") {
@@ -30,10 +30,10 @@ struct SettingsView: View {
                     Toggle("Play next episode automatically", isOn: $s.autoplayNext)
                     Toggle("Skip intros automatically", isOn: $s.autoSkipIntro)
                     Toggle("Keep playing sound in the background", isOn: $s.backgroundAudio)
-                } header: { Text("Playback") } footer: {
+                } header: { SectionNote { Text("Playback") } } footer: { SectionNote {
                     Text("Lower quality downloads less and saves battery. Low Power Mode always uses the battery saver.")
-                }
-                Section("Languages") {
+                } }
+                Section(header: SectionNote { Text("Languages") }) {
                     Picker("Audio", selection: $s.audioLanguage) {
                         Text("Original").tag("")
                         languages
@@ -48,11 +48,11 @@ struct SettingsView: View {
                 Section {
                     TextField("http://192.168.1.20:11470", text: $s.streamingServer).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("Streaming server") } footer: {
+                } header: { SectionNote { Text("Streaming server") } } footer: { SectionNote {
                     Text("Optional. The address of a Stremio-compatible server on your network. It is needed only for torrent sources, because this app does not download torrents itself.")
-                }
+                } }
                 KeysSection()
-                Section("App") {
+                Section(header: SectionNote { Text("App") }) {
                     NavigationLink(value: Route.themes) { LabeledContent("Theme", value: Theme.look.name) }
                     if Theme.look.id == Look.harbor.id { Toggle("Pure black background", isOn: $s.trueBlack) }
                     Button(cleared ? "Cache cleared" : "Clear cache") {
@@ -94,11 +94,11 @@ private struct HarborAccountSection: View {
             } else {
                 Button("Sign in") { signingIn = true }
             }
-        } header: { Text("Harbor account") } footer: {
+        } header: { SectionNote { Text("Harbor account") } } footer: { SectionNote {
             if !account.isSignedIn {
                 Text("Syncs with Harbor on your computer: watchlist, watching progress and watched marks, manga and book progress, favorites and sources, and your rating keys.")
             }
-        }
+        } }
         .sheet(isPresented: $signingIn) { HarborSignInView() }
     }
 }
@@ -115,7 +115,7 @@ private struct HarborSignInView: View {
                 TextField("User name", text: $name).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("Password", text: $password).textContentType(.password)
                 if let error { Text(error).foregroundStyle(Theme.accent) }
-                Section { } footer: { Text("Use the account you have in Harbor on your computer. Your password goes only to harborcommunity.site and is not kept on the phone.") }
+                Section { } footer: { SectionNote { Text("Use the account you have in Harbor on your computer. Your password goes only to harborcommunity.site and is not kept on the phone.") } }
             }
             .navigationTitle("Harbor").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -150,9 +150,9 @@ private struct KeysSection: View {
                 SecureField("\(k.title) key", text: .init(get: { keys[k] ?? "" }, set: { keys[k] = $0; k.value = $0 }))
                     .textContentType(.none).textInputAutocapitalization(.never).autocorrectionDisabled()
             }
-        } header: { Text("More ratings") } footer: {
+        } header: { SectionNote { Text("More ratings") } } footer: { SectionNote {
             Text("Optional. With your own free keys, title pages also show Rotten Tomatoes, Metacritic and other scores, cast photos for films, budgets and where a title streams.")
-        }
+        } }
         .task(id: sync.lastSync) { for k in ServiceKey.allCases { keys[k] = k.value } }
     }
 }
@@ -169,7 +169,7 @@ private struct SignInView: View {
                 TextField("Email", text: $email).textContentType(.username).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("Password", text: $password).textContentType(.password)
                 if let error { Text(error).foregroundStyle(Theme.accent) }
-                Section { } footer: { Text("Your password goes only to Stremio. Harbor keeps the session in the phone's keychain.") }
+                Section { } footer: { SectionNote { Text("Your password goes only to Stremio. Harbor keeps the session in the phone's keychain.") } }
             }
             .navigationTitle("Stremio").navigationBarTitleDisplayMode(.inline)
             .toolbar {

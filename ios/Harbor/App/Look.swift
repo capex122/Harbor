@@ -120,8 +120,8 @@ struct Look: Identifiable, Sendable {
         $0.inkButton = false
     }
     static let kawaii = Look("kawaii", "Kawaii", "Pink gingham over cream. Sweet and soft.",
-                             canvas: "#fdefe0", surface: "#fffaf5", elevated: "#ffffff", raised: "#fdeef3", ink: "#6b4a3c", muted: "#8a6a5c", subtle: "#a5867a",
-                             edge: Color(hex: "#f090ae").opacity(0.45), accent: "#d9628a", onAccent: .white) {
+                             canvas: "#fdefe0", surface: "#fffaf5", elevated: "#ffffff", raised: "#fdeef3", ink: "#5f4034", muted: "#7f5f51", subtle: "#977668",
+                             edge: Color(hex: "#f090ae").opacity(0.45), accent: "#cc4f7a", onAccent: .white) {
         $0.isLight = true
         $0.backdrop = .gingham
         $0.menu = .pill

@@ -129,7 +129,7 @@ private struct HeroView: View {
         NavigationLink(value: meta) {
             if l.cardHero {
                 picture.overlay {
-                    LinearGradient(stops: [.init(color: Theme.surface.opacity(0.96), location: 0), .init(color: Theme.surface.opacity(0.7), location: 0.3), .init(color: .clear, location: 0.75)],
+                    LinearGradient(stops: [.init(color: Theme.surface.opacity(0.96), location: 0), .init(color: Theme.surface.opacity(0.82), location: 0.22), .init(color: .clear, location: 0.65)],
                                    startPoint: .bottom, endPoint: .top)
                 }
                 .overlay(alignment: .bottomLeading) { copy }

@@ -264,8 +264,14 @@ final class HarborTests: XCTestCase {
         })
         let n = Narrator.shared, list = [BookChapter(id: "a", title: "A"), BookChapter(id: "b", title: "B")]
         n.start(book, list, chapter: 0, fraction: 0)
-        let end = Date().addingTimeInterval(90)
-        while n.isActive, n.error == nil, Date() < end { try await Task.sleep(for: .milliseconds(100)) }
+        let begin = Date(), end = begin.addingTimeInterval(90)
+        var seen = ""
+        while n.isActive, n.error == nil, Date() < end {
+            let now = "\(n.phase) line \(n.line) \(n.notice ?? "")"
+            if now != seen { seen = now; print("NARRATION", now, Date().timeIntervalSince(begin)) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        print("NARRATION ended", Date().timeIntervalSince(begin))
         if n.error != nil { n.stop(); throw XCTSkip("neither Microsoft's voices nor the phone's are here") }
         XCTAssertFalse(n.isActive, "it stops at the end of the chapter")
         XCTAssertEqual(asked.ids, ["a"], "the next chapter is not even fetched")

@@ -17,7 +17,7 @@ struct MusicView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.accent).listRowBackground(Color.clear) }
             if !query.isEmpty { tracks("Results", found) } else {
                 if let server {
-                    Section("Newest on your server") {
+                    Section(header: SectionNote { Text("Newest on your server") }) {
                         ScrollView(.horizontal) {
                             LazyHStack(spacing: 12) {
                                 ForEach(albums) { a in
@@ -37,7 +37,7 @@ struct MusicView: View {
                     }
                     .listRowBackground(Color.clear)
                 }
-                Section("On this device") {
+                Section(header: SectionNote { Text("On this device") }) {
                     ForEach(Array(local.enumerated()), id: \.element.id) { i, t in TrackRow(track: t) { MusicPlayer.shared.play(local, at: i) } }
                     Button("Import audio files", systemImage: "square.and.arrow.down") { importing = true }
                 }
@@ -46,7 +46,7 @@ struct MusicView: View {
                 Section {
                     if server == nil { Button("Connect a music server", systemImage: "server.rack") { connecting = true } }
                     else { Button("Disconnect server", role: .destructive) { Subsonic.save(nil); server = nil; albums = [] } }
-                } footer: { Text("Full songs come from your own files or from a Subsonic-compatible server such as Navidrome.") }
+                } footer: { SectionNote { Text("Full songs come from your own files or from a Subsonic-compatible server such as Navidrome.") } }
                     .listRowBackground(Theme.surface)
             }
         }

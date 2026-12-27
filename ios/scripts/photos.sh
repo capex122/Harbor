@@ -1,7 +1,7 @@
 #!/bin/bash
-# Usage: photos.sh <simulator udid> <output folder>. Photographs the main screens of the installed app.
+# Usage: photos.sh <simulator udid> <output folder> <screens|themes>. Photographs the installed app.
 set -uo pipefail
-udid=$1 out=$2
+udid=$1 out=$2 part=$3
 id=app.harbor.ios
 mkdir -p "$out"
 # A simulator now and then stops answering; one missing picture must not hold up the others.
@@ -11,20 +11,40 @@ photo() {
     SIMCTL_CHILD_HARBOR_PANEL=${6:-} SIMCTL_CHILD_HARBOR_MODE=${7:-} limit xcrun simctl launch "$udid" $id ${server[@]+"${server[@]}"} >/dev/null
   sleep ${5:-9}
   # The first start of a fresh simulator can stay black for long.
-  for try in 1 2 3 4 5 6; do
+  for try in 1 2 3 4 5 6 7 8; do
     limit xcrun simctl io "$udid" screenshot "$out/screen-$1.png" >/dev/null 2>&1
     limit sips -z 60 30 -s format bmp "$out/screen-$1.png" --out "$out/small.bmp" >/dev/null 2>&1
-    # Rows run from the bottom up; the top seventh with the clock is left out.
-    python3 -c 'import sys; d = open(sys.argv[1], "rb").read()[138:]; sys.exit(max(d[: len(d) * 6 // 7], default=0) < 60)' "$out/small.bmp" && break
+    # Rows run from the bottom up; the home bar and the top seventh with the clock are left out.
+    python3 -c 'import sys; d = open(sys.argv[1], "rb").read()[138:]; sys.exit(max(d[len(d) // 15 : len(d) * 6 // 7], default=0) < 60)' "$out/small.bmp" && break
     echo "$1 is still black, try $try"
     sleep 10
   done
   limit xcrun simctl terminate "$udid" $id
 }
 books=$(xcrun simctl get_app_container "$udid" $id data)/Documents/Books
+server=()
 mkdir -p "$books"
 python3 "$(dirname "$0")/demo-book.py" "$books/Demo.epub"
-server=()
+if [ "$part" = themes ]; then
+  photo themes more themes movie 6
+  for theme in minui minui-dark void aurora stremio kawaii nord crunchy forest royal dracula noir velvet; do
+    export SIMCTL_CHILD_HARBOR_THEME=$theme
+    photo $theme-home home "" movie 7
+  done
+  for theme in minui minui-dark kawaii crunchy; do
+    export SIMCTL_CHILD_HARBOR_THEME=$theme
+    photo $theme-movie home tt1160419 movie 7
+    photo $theme-books more books movie 7
+    photo $theme-book-title more book movie 9
+    photo $theme-settings more settings movie 5
+  done
+  export SIMCTL_CHILD_HARBOR_THEME=minui
+  photo minui-themes more themes movie 5
+  photo minui-reader-settings more reader movie 9 settings
+  photo minui-manga more manga movie 6
+  rm -f "$out/small.bmp"
+  exit 0
+fi
 python3 "$(dirname "$0")/demo-manga.py" 4567 &
 demo=$!
 trap 'kill $demo' EXIT
@@ -44,23 +64,6 @@ photo manga-settings more manga-reader movie 14 settings
 server=()
 photo movie home tt1160419
 photo show home tt0903747 series
-photo themes more themes movie 6
-for theme in minui minui-dark void aurora stremio kawaii nord crunchy forest royal dracula noir velvet; do
-  export SIMCTL_CHILD_HARBOR_THEME=$theme
-  photo $theme-home home "" movie 7
-done
-for theme in minui minui-dark kawaii crunchy; do
-  export SIMCTL_CHILD_HARBOR_THEME=$theme
-  photo $theme-movie home tt1160419 movie 7
-  photo $theme-books more books movie 7
-  photo $theme-book-title more book movie 9
-  photo $theme-settings more settings movie 5
-done
-export SIMCTL_CHILD_HARBOR_THEME=minui
-photo minui-themes more themes movie 5
-photo minui-reader-settings more reader movie 9 settings
-photo minui-manga more manga movie 6
-unset SIMCTL_CHILD_HARBOR_THEME
 export SIMCTL_CHILD_HARBOR_SCROLL=end
 photo movie-end home tt1160419 movie 15
 photo show-end home tt0903747 series 15

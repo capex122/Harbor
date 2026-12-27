@@ -25,9 +25,9 @@ struct AddonsView: View {
                     }
                 }
                 .onMove { store.move(from: $0, to: $1) }
-            } footer: {
+            } footer: { SectionNote {
                 Text("Harbor comes with information and subtitle addons only. Which other addons you add is up to you. Addons higher in the list are asked first.")
-            }
+            } }
             Section {
                 Button("Add with a link", systemImage: "link") { asking = true }
                 Button("Browse community addons", systemImage: "square.grid.2x2") { browsing = true }

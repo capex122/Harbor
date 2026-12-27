@@ -457,16 +457,13 @@ struct BookView: View {
     }
     private func related() async {
         guard let shop, byAuthor.isEmpty, similar.isEmpty else { return }
-        let known = Set([book.id]), author = book.author.components(separatedBy: ", ").first ?? ""
-        async let popular = try? shop.browse(search: "", page: 1).books
-        if !author.isEmpty {
-            let found = (try? await shop.browse(search: author, page: 1).books) ?? []
-            byAuthor = Array(found.filter { !known.contains($0.id) && $0.author.localizedCaseInsensitiveContains(author) }.prefix(15))
-        }
-        let mine = Set(book.genres ?? []), skip = known.union(byAuthor.map(\.id))
-        let rest = ((await popular) ?? []).filter { !skip.contains($0.id) }
+        let author = book.author.components(separatedBy: ", ").first ?? ""
+        let popular = ((try? await shop.browse(search: "", page: 1).books) ?? []).filter { $0.id != book.id }, mine = Set(book.genres ?? [])
         // Titles that share a genre first, in the order the source ranks them.
-        similar = Array((rest.filter { !mine.isDisjoint(with: $0.genres ?? []) } + rest.filter { mine.isDisjoint(with: $0.genres ?? []) }).prefix(15))
+        similar = Array((popular.filter { !mine.isDisjoint(with: $0.genres ?? []) } + popular.filter { mine.isDisjoint(with: $0.genres ?? []) }).prefix(15))
+        guard !author.isEmpty else { return }
+        let found = (try? await shop.browse(search: author, page: 1).books) ?? []
+        byAuthor = Array(found.filter { $0.id != book.id && $0.author.localizedCaseInsensitiveContains(author) }.prefix(15))
     }
     private func present(chapter: Int?, listen: Bool) {
         guard let t = BookTarget.book(book) else { return }

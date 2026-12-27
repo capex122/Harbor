@@ -51,6 +51,9 @@ struct BookReader: View {
         if isListening, narrator.chapter == chapter, narrator.paragraphs.indices.contains(narrator.line) { return PassageKey(narrator.paragraphs, narrator.line) }
         return tracked.flatMap { paragraphs.indices.contains($0) ? PassageKey(paragraphs, $0) : nil }
     }
+    private var progress: Double {
+        isListening && !narrator.paragraphs.isEmpty ? Double(narrator.line) / Double(max(1, narrator.paragraphs.count - 1)) : fraction
+    }
     private var isRightToLeft: Bool {
         switch prefs.book.direction { case .rtl: true; case .ltr: false; case .auto: ["ar", "he", "fa", "ur"].contains(language.prefix(2)) }
     }
@@ -122,12 +125,12 @@ struct BookReader: View {
                 }
                 if prefs.book.mode == .book { icon("chevron.forward", "Next page") { turn(1) } }
                 icon("person.wave.2", "Narration voice") { panel = .voices }
-                Text(fraction, format: .percent.precision(.fractionLength(0))).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Color(hex: paper.muted)).frame(minWidth: 40)
+                Text(progress, format: .percent.precision(.fractionLength(0))).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Color(hex: paper.muted)).frame(minWidth: 40)
                 icon("chevron.forward.2", "Next chapter") { go(chapter + 1) }.disabled(chapter + 1 >= chapters.count)
             }
         }
         .foregroundStyle(ink).padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Color(hex: paper.page).opacity(0.97), in: .rect(cornerRadius: 26))
+        .background(Color(hex: paper.page), in: .rect(cornerRadius: 26))
         .overlay { RoundedRectangle(cornerRadius: 26).stroke(ink.opacity(0.14)) }
         .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
         .frame(maxWidth: 520).padding(.horizontal, 12).padding(.bottom, 8)
@@ -566,6 +569,8 @@ struct VoicePanel: View {
     @State private var narrator = Narrator.shared
     @State private var sample = VoiceSample()
     @State private var chosen = Narrator.shared.voiceId
+    /// The voice at the top; the list does not move when another one is chosen.
+    @State private var first = Narrator.shared.voiceId
     @State private var language = Narrator.shared.language.split(separator: "-").first.map(String.init) ?? "en"
     @State private var query = ""
     private var languages: [(value: String, label: String)] {
@@ -573,7 +578,11 @@ struct VoicePanel: View {
     }
     private var shown: [EdgeVoice] {
         let q = query.trimmingCharacters(in: .whitespaces)
+        // The chosen voice, then those the desktop recommends, then the rest.
+        let known = EdgeVoice.standard.map(\.id)
+        func rank(_ v: EdgeVoice) -> Int { v.id == first ? -1 : known.firstIndex(of: v.id) ?? known.count }
         return narrator.voices.filter { q.isEmpty ? $0.language == language : ($0.name + " " + $0.id + " " + place($0)).localizedCaseInsensitiveContains(q) }
+            .enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
     }
     private func place(_ v: EdgeVoice) -> String { Locale.current.localizedString(forIdentifier: v.locale) ?? v.locale }
     var body: some View {
@@ -740,7 +749,7 @@ fileprivate struct BookPage: UIViewRepresentable {
                 let side = max(22, (width / pages - p.width) / 2), column = width / pages - side * 2
                 layout = """
                 html{background:\(c.page)!important;overflow:visible!important;height:auto!important}
-                body{margin:0!important;max-width:none!important;width:auto!important;box-sizing:border-box!important;height:\(Int(page.size.height))px!important;padding:\(Int(page.top))px \(side)px \(Int(page.bottom))px!important;
+                body{margin:0!important;max-width:none!important;width:auto!important;box-sizing:border-box!important;height:\(Int(page.size.height))px!important;padding:\(Int(page.top) + 14)px \(side)px \(Int(page.bottom))px!important;
                 column-width:\(column)px!important;column-gap:\(side * 2)px!important;column-fill:auto!important}
                 img,svg{max-height:\(Int(page.size.height - page.top - page.bottom))px!important}
                 """

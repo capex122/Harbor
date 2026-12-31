@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import WebKit
 import XCTest
 @testable import Harbor
 
@@ -530,7 +531,7 @@ final class HarborTests: XCTestCase {
             }
             return (404, [:])
         }
-        defer { HarborAccount.shared.signOut(); HarborAccount.stub = nil; UserDefaults.standard.removeObject(forKey: "harbor.sync.slot") }
+        defer { HarborAccount.shared.signOut(); HarborAccount.stub = nil; Self.forgetSlots() }
         UserDefaults.standard.removeObject(forKey: "harbor.sync.slot")
         try await HarborAccount.shared.signIn(username: "tester", password: "x")
         let sync = HarborSync.shared
@@ -571,6 +572,191 @@ final class HarborTests: XCTestCase {
         XCTAssertEqual(marks.last?["line"] as? Int, 7)
         XCTAssertNil(reader?["unmarked"])
         XCTAssertEqual((reader?["resume"] as? [String: Any])?["chapterId"] as? String, "c2")
+    }
+
+    private static func forgetSlots() { for k in ["harbor.sync.slot", "harbor.sync.lists"] { UserDefaults.standard.removeObject(forKey: k) } }
+
+    @MainActor func testProfilesListsNotesAndMusicSync() async throws {
+        let now = HarborSync.now
+        func song(_ n: Int) -> [String: Any] { ["id": "deezer:track:\(n)", "connectorId": "catalog", "title": "Song \(n)", "artist": "A", "artwork": "", "durationSeconds": 9, "durationLabel": "0:09", "explicit": false, "mediaKind": "audio", "extra": 1] }
+        var docs: [String: (Int, [String: Any])] = [
+            "account:profiles": (1, ["profiles": [["syncId": "q1", "name": "One", "isPrimary": true, "settingsLinked": true, "color": "#7dd3fc", "later": 5],
+                                                  ["syncId": "q2", "name": "Two", "settingsLinked": true, "kid": ["age": 7, "curfewMinutes": 30], "lockedTabs": ["library": true]]]]),
+            "q1:mangafav": (2, ["v": 1, "items": ["b:bm1": ["b": ["id": "bm1", "mangaId": "src::m1", "title": "M", "sourceId": "all", "chapterId": "src::c1", "chapterLabel": "1", "page": 3, "totalPages": 9, "name": "x", "createdAt": now]]]]),
+            "q1:mangalists": (3, ["v": 1, "items": ["l1": ["id": "l1", "name": "L", "createdAt": now, "updatedAt": now, "coverImage": "keep", "items": [["id": "m1", "type": "manga", "name": "M", "addedAt": now, "extra": 1], ["id": "m2", "type": "manga", "name": "N", "addedAt": now]]]]]),
+            "q1:annotations": (4, ["v": 1, "items": ["source:plugin%3Abooks:one": ["kind": "source:plugin%3Abooks:one", "rows": ["an1": ["id": "an1", "chapterId": "c1", "ranges": [["line": 0, "start": 1, "end": 4]], "text": "abc", "color": "#f2c867", "density": 58, "title": "", "body": "", "tags": [String](), "reference": false, "createdAt": now, "extra": 1]]]]]),
+            "q1:music": (5, ["v": 1, "items": ["like:deezer:track:1": ["like": song(1)], "list:p": ["name": "P", "tracks": [song(1), song(2)]], "pin:z": ["pin": 1], "history": ["history": [song(2)]]]]),
+        ]
+        var rev = 5, steal = true
+        HarborAccount.stub = { _, path, body, _ in
+            if path.hasSuffix("/login") { return (200, ["token": "t", "refresh": "r", "user": ["username": "tester"]]) }
+            if path.contains("/sync/v1/state") { return (200, ["rev": rev, "docs": docs.map { ["key": $0.key, "rev": $0.value.0, "value": $0.value.1] as [String: Any] }]) }
+            if path.contains("/sync/v1/push"), let w = (body?["writes"] as? [[String: Any]])?.first, let k = w["key"] as? String {
+                if k == "account:profiles", steal, var d = docs[k] { steal = false; rev += 1; d.0 = rev; d.1["other"] = true; docs[k] = d }
+                guard w["baseRev"] as? Int == docs[k]?.0 ?? 0 else {
+                    return (200, ["results": [["key": k, "ok": false, "current": ["key": k, "rev": docs[k]?.0 ?? 0, "value": docs[k]?.1 ?? [:]] as [String: Any]] as [String: Any]]])
+                }
+                rev += 1
+                docs[k] = (rev, w["value"] as? [String: Any] ?? [:])
+                return (200, ["results": [["key": k, "ok": true, "rev": rev] as [String: Any]]])
+            }
+            return (404, [:])
+        }
+        defer { HarborAccount.shared.signOut(); HarborAccount.stub = nil; Self.forgetSlots() }
+        Self.forgetSlots()
+        try await HarborAccount.shared.signIn(username: "tester", password: "x")
+        let sync = HarborSync.shared, marks = MangaShelf.shared, lists = MangaLists.shared, notes = BookNotes.shared, music = MusicShelf.shared
+        await sync.sync(force: true)
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(sync.profile?.id, "q1")
+        XCTAssertEqual(marks.marks["bm1"]?.mangaId, "m1")
+        XCTAssertEqual(marks.marks["bm1"]?.chapterId, "c1")
+        let l = try XCTUnwrap(lists.lists.first { $0.id == "l1" })
+        XCTAssertEqual(l.items.count, 2)
+        let book = "source:plugin%3Abooks:one"
+        var note = try XCTUnwrap(notes.notes[book]?.first)
+        XCTAssertTrue(music.isLiked("deezer:track:1"))
+        let list = try XCTUnwrap(music.lists.first { $0.id == "p" })
+
+        lists.remove("m1", from: l)
+        lists.toggle(Manga(id: "m3", source: "src", title: "O"), in: l)
+        note.body = "Mine"
+        notes.put(note, in: book)
+        music.toggleLike(Song(Track(id: "deezer:track:1", title: "", artist: "", album: nil, artwork: nil, url: nil)).track)
+        let sub = Track(id: "sub:9", title: "Own", artist: "Me", album: nil, artwork: nil, url: nil)
+        music.toggleLike(sub)
+        music.remove(["deezer:track:1"], from: list)
+        music.add(sub, to: list)
+        marks.mark(Manga(id: "m1", source: "src", title: "M"), MangaChapter(id: "c2", title: "Two"), page: 0, of: 5)
+        await sync.sync(force: true)
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(sync.waiting, 0)
+        func item(_ doc: String, _ key: String) -> [String: Any]? { HarborSync.items(docs[doc]?.1 ?? [:])[key] as? [String: Any] }
+        let sent = item("q1:mangalists", "l1")
+        XCTAssertEqual((sent?["items"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["m2", "m3"])
+        XCTAssertEqual(sent?["coverImage"] as? String, "keep")
+        XCTAssertNil(sent?["removed"])
+        let row = (item("q1:annotations", book)?["rows"] as? [String: Any])?["an1"] as? [String: Any]
+        XCTAssertEqual(row?["body"] as? String, "Mine")
+        XCTAssertEqual(row?["extra"] as? Int, 1, "fields this app does not know stay")
+        XCTAssertNil(item("q1:music", "like:deezer:track:1"))
+        XCTAssertNil(item("q1:music", "like:sub:9"), "songs of a home server stay on the phone")
+        XCTAssertNotNil(item("q1:music", "pin:z"))
+        XCTAssertEqual((item("q1:music", "list:p")?["tracks"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["deezer:track:2"])
+        XCTAssertEqual(HarborSync.items(docs["q1:mangafav"]?.1 ?? [:]).keys.filter { $0.hasPrefix("b:") }.count, 2)
+
+        // Another device changes the profiles at the same moment.
+        var draft = ProfileDraft(color: "#fb7185")
+        draft.name = " New "
+        try await sync.editProfiles { draft.written(to: $0, id: "s_new", isNew: true, was: nil, now: now) }
+        XCTAssertEqual(sync.profiles.map(\.name), ["One", "Two", "New"])
+        XCTAssertEqual(docs["account:profiles"]?.1["other"] as? Bool, true)
+        XCTAssertEqual(((docs["account:profiles"]?.1["profiles"] as? [[String: Any]])?.first)?["later"] as? Int, 5)
+        try await sync.editProfiles { ProfileDraft.deleted("s_new", from: $0, now: now) }
+        XCTAssertEqual(sync.profiles.count, 2)
+        XCTAssertEqual((docs["account:profiles"]?.1["profiles"] as? [[String: Any]])?.count, 3, "a deleted profile leaves its row")
+
+        // Each profile has its own data, and what was not sent waits for its owner.
+        AddonStore.shared.merge([Addon(transportUrl: "https://a.example/manifest.json", manifest: try JSONDecoder().decode(Manifest.self, from: Data(#"{"id":"a","name":"A","version":"1"}"#.utf8)))])
+        await sync.choose(try XCTUnwrap(sync.profiles.last))
+        XCTAssertEqual(sync.profile?.id, "q2")
+        XCTAssertTrue(music.likes.isEmpty)
+        XCTAssertTrue(notes.notes.isEmpty)
+        XCTAssertTrue(marks.marks.isEmpty)
+        XCTAssertFalse(AddonStore.shared.addons.contains { $0.transportUrl.contains("a.example") })
+        XCTAssertEqual(lists.lists.count, 1, "linked profiles share their lists")
+        XCTAssertTrue(Access.isKid)
+        XCTAssertFalse(Access.allows(.library))
+        XCTAssertFalse(Access.allows(.music))
+        XCTAssertFalse(MenuItem.shown.contains { $0.title == "Settings" })
+        let gate = ProfileGate.shared
+        gate.watched(29 * 60)
+        XCTAssertFalse(gate.isTimeUp)
+        gate.watched(60)
+        XCTAssertTrue(gate.isTimeUp)
+        gate.unlockToday()
+        XCTAssertFalse(gate.isTimeUp)
+        UserDefaults.standard.removeObject(forKey: "profile.time.q2")
+        await sync.choose(try XCTUnwrap(sync.profiles.first))
+        XCTAssertTrue(music.isLiked("sub:9"))
+        XCTAssertEqual(notes.notes[book]?.count, 1)
+        XCTAssertTrue(AddonStore.shared.addons.contains { $0.transportUrl.contains("a.example") })
+        await sync.sync(force: true)
+        XCTAssertEqual(marks.marks.count, 2)
+        XCTAssertTrue(music.isLiked("sub:9"), "the account does not know this song, so it cannot remove it")
+    }
+
+    func testPinsHashLikeTheDesktop() {
+        // createHash("sha256").update("harbor-profile-v1|1234")
+        XCTAssertEqual(ProfileLock.hash("1234"), "01518c38d87661a706edc3935059fcdef892261e32f8aec8cc7ac549b5d17284")
+        defer { ProfileLock.forget(["pin-test"]) }
+        ProfileLock.set("1234", .profile, "pin-test")
+        XCTAssertTrue(ProfileLock.opens("1234", .profile, "pin-test"))
+        XCTAssertFalse(ProfileLock.opens("1235", .profile, "pin-test"))
+        XCTAssertFalse(ProfileLock.isSet(.parent, "pin-test"))
+        ProfileLock.set(nil, .profile, "pin-test")
+        XCTAssertFalse(ProfileLock.isSet(.profile, "pin-test"))
+    }
+
+    @MainActor func testKidsSeeOnlyFamilyTitles() {
+        func title(_ genres: [String], released: String? = nil) -> Meta { var m = Meta(id: "x", type: "movie", name: "x"); m.genres = genres; m.released = released; return m }
+        XCTAssertTrue(Access.forKids(title(["Family", "Adventure"])))
+        XCTAssertTrue(Access.forKids(title(["Animation", "Comedy"])))
+        XCTAssertFalse(Access.forKids(title(["Animation"])))
+        XCTAssertFalse(Access.forKids(title(["Family", "Horror"])))
+        XCTAssertFalse(Access.forKids(title([])))
+        XCTAssertFalse(Access.forKids(title(["Family"], released: "2999-01-01T00:00:00.000Z")))
+    }
+
+    func testSailInArrivesAtTheLogo() {
+        let l = Sail.Lockup(width: 1000), begin = Sail.pose(0, l), end = Sail.pose(Sail.end, l)
+        XCTAssertEqual(begin.boats[0].x, 0.4 * l.total, accuracy: 0.5)
+        XCTAssertEqual(begin.boats[0].scale, 1.66, accuracy: 0.01)
+        XCTAssertTrue(begin.boats.allSatisfy { $0.opacity == 0 })
+        for (i, b) in end.boats.enumerated() {
+            XCTAssertEqual(b.opacity, i == end.boats.count - 1 ? 1 : 0, accuracy: 0.02)
+        }
+        XCTAssertEqual(end.boats.last?.x ?? 9, 0, accuracy: 0.5)
+        XCTAssertEqual(end.words.last?.x ?? 9, 0, accuracy: 0.5)
+        XCTAssertEqual(end.words.last?.opacity ?? 0, 1, accuracy: 0.01)
+        XCTAssertEqual(end.edge, 0, accuracy: 0.5)
+        XCTAssertLessThan(Sail.Lockup(width: 390).total, 390)
+    }
+
+    func testSongsMatchDespiteTheirVersion() {
+        func t(_ title: String, _ artist: String) -> Track { Track(id: title, title: title, artist: artist, album: nil, artwork: nil, url: nil) }
+        XCTAssertNotNil(MusicShelf.match(t("Café (Remastered 2011)", "The Band"), in: [t("Cafe", "The Band feat. X")]))
+        XCTAssertNil(MusicShelf.match(t("Cafe", "The Band"), in: [t("Cafe", "Someone")]))
+        XCTAssertNil(MusicShelf.match(t("Cafe", "The Band"), in: [t("Cafeteria", "The Band")]))
+    }
+
+    @MainActor func testProfilePicturesAreInTheApp() {
+        XCTAssertGreaterThan(ProfileFace.all.count, 50)
+        for a in ProfileFace.all + ProfileFace.kids { XCTAssertNotNil(ProfileFace.picture(a), a) }
+        XCTAssertNil(ProfileFace.picture("https://example.com/a.webp"))
+    }
+
+    func testReferencesMarkEveryWholeWord() {
+        let p = ["Mara met Mará.", "Maradona and mara"]
+        XCTAssertEqual(PaintedPassage.places(of: "Mara", in: p[0]), [0..<4, 9..<13])
+        let n = BookNote(id: "a", chapterId: "c", chapterLabel: nil, volumeLabel: nil, ranges: [.init(line: 0, start: 0, end: 4)], text: "Mara", color: "#f2c867", density: 58, title: "", body: "", tags: [], reference: true, createdAt: 0)
+        XCTAssertEqual(PaintedPassage.all([n], in: p).map { [$0.key.text == p[0] ? 0 : 1, $0.start, $0.end] }, [[0, 0, 4], [0, 9, 13], [1, 13, 17]])
+    }
+
+    @MainActor func testMarkedWordsAndHighlightsInAPage() async throws {
+        let c = WKWebViewConfiguration()
+        c.defaultWebpagePreferences.allowsContentJavaScript = false
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: c)
+        w.loadHTMLString("<!doctype html><body><p>  One\n <b>two</b>  th\u{ad}ree</p><p id=b>Four five</p></body>", baseURL: nil)
+        for _ in 0..<100 where w.isLoading { try await Task.sleep(for: .milliseconds(100)) }
+        _ = try? await w.evaluateJavaScript(BookPage.script + ";1")
+        _ = try await w.evaluateJavaScript("(function(){var s=getSelection(),r=document.createRange();r.setStart(document.querySelector('b').firstChild,0);r.setEnd(document.getElementById('b').firstChild,4);s.removeAllRanges();s.addRange(r);return 1})()")
+        let picked = PagePick.read(try await w.evaluateJavaScript("harbor.pick()"))
+        XCTAssertEqual(picked, [PagePick(text: "One two three", turn: 0, start: 4, end: 13), PagePick(text: "Four five", turn: 0, start: 0, end: 4)])
+        let painted = try await w.evaluateJavaScript("harbor.paint([['n1','One two three',0,8,13,'hb-a'],['n2','Four five',0,5,99,'hb-a']])") as? Int
+        XCTAssertEqual(painted, 2)
+        let hit = try await w.evaluateJavaScript("(function(){var h=[...CSS.highlights.get('hb-a')],b=h[1].getClientRects()[0];return [h[0].toString().replace('\u{ad}',''),harbor.note(b.left+3,b.top+3)]})()") as? [String]
+        XCTAssertEqual(hit, ["three", "n2"])
     }
 
     func testAwardsShowWinsOnceAndFirst() {

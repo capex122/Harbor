@@ -149,6 +149,23 @@ struct MangaFavorite: Codable, Hashable, Sendable {
     var id: String; var title: String; var altTitle: String?; var cover: String?; var sourceId: String?; var addedAt: Double?
 }
 
+/// MangaBookmark in src/lib/manga-bookmarks.ts.
+struct MangaMark: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var mangaId: String
+    var title: String
+    var cover: String?
+    var sourceId: String?
+    var chapterId: String
+    var chapterNumber: String?
+    var chapterLabel: String
+    /// Counted from 1.
+    var page: Int
+    var totalPages: Int
+    var name: String
+    var createdAt: Double
+}
+
 @MainActor @Observable
 final class MangaShelf {
     static let shared = MangaShelf()
@@ -157,20 +174,24 @@ final class MangaShelf {
     private(set) var favorites: [String: MangaFavorite] = [:]
     /// Taken off the Continue row; a later reading brings the title back.
     private(set) var hidden: [String: Double] = [:]
-    private struct Saved: Codable { var progress: [String: MangaProgress]; var read: [String: Set<String>]; var favorites: [String: MangaFavorite]; var hidden: [String: Double]? }
-    private var all: Saved { Saved(progress: progress, read: read, favorites: favorites, hidden: hidden) }
+    private(set) var marks: [String: MangaMark] = [:]
+    private struct Saved: Codable {
+        var progress: [String: MangaProgress]; var read: [String: Set<String>]; var favorites: [String: MangaFavorite]; var hidden: [String: Double]?
+        var marks: [String: MangaMark]?
+    }
+    private var all: Saved { Saved(progress: progress, read: read, favorites: favorites, hidden: hidden, marks: marks) }
     @ObservationIgnored private let file: String
 
     init(file: String = "manga.json") {
         self.file = file
-        if let s = Files.load(Saved.self, file) { progress = s.progress; read = s.read; favorites = s.favorites; hidden = s.hidden ?? [:] }
+        if let s = Files.load(Saved.self, file) { progress = s.progress; read = s.read; favorites = s.favorites; hidden = s.hidden ?? [:]; marks = s.marks ?? [:] }
     }
     private func save() { Files.save(all, file) }
 
     func swap(from old: String, to new: String) {
         Files.save(all, old + "-" + file)
         let s = Files.load(Saved.self, new + "-" + file) ?? Saved(progress: [:], read: [:], favorites: [:])
-        (progress, read, favorites, hidden) = (s.progress, s.read, s.favorites, s.hidden ?? [:])
+        (progress, read, favorites, hidden, marks) = (s.progress, s.read, s.favorites, s.hidden ?? [:], s.marks ?? [:])
         save()
     }
 
@@ -202,6 +223,34 @@ final class MangaShelf {
         save()
         HarborSync.shared.edited(.mangafav, "f:" + m.id)
     }
+    var allMarks: [MangaMark] { marks.values.sorted { $0.createdAt > $1.createdAt } }
+    func marks(of id: String) -> [MangaMark] { allMarks.filter { $0.mangaId == id } }
+    func mark(_ m: Manga, _ c: MangaChapter, page: Int, of total: Int) {
+        guard marks.count < 300 else { return }
+        let now = (Date().timeIntervalSince1970 * 1000).rounded()
+        let id = "bm" + String(Int(now), radix: 36) + String(Int.random(in: 0..<1000), radix: 36)
+        marks[id] = MangaMark(id: id, mangaId: m.id, title: m.title, cover: m.cover, sourceId: m.source, chapterId: c.id, chapterNumber: c.number, chapterLabel: c.title,
+                              page: page + 1, totalPages: total, name: "\(c.title) · p\(page + 1)", createdAt: now)
+        save()
+        HarborSync.shared.edited(.mangafav, "b:" + id)
+    }
+    func rename(_ m: MangaMark, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, marks[m.id] != nil else { return }
+        marks[m.id]?.name = name
+        save()
+        HarborSync.shared.edited(.mangafav, "b:" + m.id)
+    }
+    func unmark(_ m: MangaMark) {
+        marks[m.id] = nil
+        save()
+        HarborSync.shared.edited(.mangafav, "b:" + m.id)
+    }
+    func adopt(marks m: [MangaMark], removed: Set<String>) {
+        for x in m { var x = x; x.cover = x.cover ?? marks[x.id]?.cover; marks[x.id] = x }
+        removed.forEach { marks[$0] = nil }
+        save()
+    }
     /// What the account knows. Progress is replaced only by newer progress.
     func adopt(progress p: [MangaProgress], read r: [String: Set<String>]) {
         for x in p where x.updatedAt > (progress[x.id]?.updatedAt ?? 0) {
@@ -215,6 +264,109 @@ final class MangaShelf {
     func adopt(favorites f: [MangaFavorite], removed: Set<String>) {
         for x in f { var x = x; x.cover = x.cover ?? favorites[x.id]?.cover; favorites[x.id] = x }
         removed.forEach { favorites[$0] = nil }
+        save()
+    }
+}
+
+/// CustomList in src/lib/custom-lists.ts.
+struct MangaList: Codable, Hashable, Identifiable, Sendable {
+    struct Item: Codable, Hashable, Identifiable, Sendable {
+        var id: String
+        var type = "manga"
+        var name: String
+        var altTitle: String?
+        var poster: String?
+        var addedAt: Double
+    }
+    var id: String
+    var name: String
+    var description: String?
+    var createdAt: Double
+    var updatedAt: Double
+    var order: Double?
+    var items: [Item]
+}
+
+/// The user's own lists of manga.
+@MainActor @Observable
+final class MangaLists {
+    static let shared = MangaLists()
+    static let most = 24, mostItems = 100
+    private(set) var lists: [MangaList] = []
+    /// Titles taken out of a list whose removal the account has not seen yet.
+    private(set) var taken: [String: Set<String>] = [:]
+    /// The source of each title. The desktop's lists do not say it, so it stays on the phone.
+    private var homes: [String: String] = [:]
+    private struct Saved: Codable { var lists: [MangaList]; var taken: [String: Set<String>]; var homes: [String: String] }
+    @ObservationIgnored private let file: String
+
+    init(file: String = "manga-lists.json") {
+        self.file = file
+        load(file)
+    }
+    private func load(_ f: String) {
+        let s = Files.load(Saved.self, f)
+        (lists, taken, homes) = (s?.lists ?? [], s?.taken ?? [:], s?.homes ?? [:])
+    }
+    private func save() { Files.save(Saved(lists: lists, taken: taken, homes: homes), file) }
+    func swap(from old: String, to new: String) {
+        Files.save(Saved(lists: lists, taken: taken, homes: homes), old + "-" + file)
+        load(new + "-" + file)
+        save()
+    }
+
+    var sorted: [MangaList] { lists.sorted { ($0.order ?? .infinity, $1.updatedAt) < ($1.order ?? .infinity, $0.updatedAt) } }
+    func holds(_ list: MangaList, _ id: String) -> Bool { list.items.contains { $0.id == id || $0.id.hasSuffix("::" + id) } }
+    func home(of id: String) -> String? {
+        homes[id] ?? MangaShelf.shared.progress[id]?.sourceId ?? MangaShelf.shared.favorites[id]?.sourceId ?? MangaID.split(id, nil)?.source
+    }
+    private static var now: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
+    private func edit(_ id: String, _ change: (inout MangaList) -> Void) {
+        guard let i = lists.firstIndex(where: { $0.id == id }) else { return }
+        change(&lists[i])
+        lists[i].updatedAt = Self.now
+        save()
+        HarborSync.shared.edited(.mangalists, id)
+    }
+    @discardableResult func create(_ name: String) -> MangaList? {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, lists.count < Self.most else { return nil }
+        let l = MangaList(id: UUID().uuidString.lowercased(), name: String(name.prefix(100)), createdAt: Self.now, updatedAt: Self.now, items: [])
+        lists.append(l)
+        save()
+        HarborSync.shared.edited(.mangalists, l.id)
+        return l
+    }
+    func rename(_ l: MangaList, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        if !name.isEmpty { edit(l.id) { $0.name = String(name.prefix(100)) } }
+    }
+    func delete(_ l: MangaList) {
+        lists.removeAll { $0.id == l.id }
+        taken[l.id] = nil
+        save()
+        HarborSync.shared.edited(.mangalists, l.id)
+    }
+    func toggle(_ m: Manga, in l: MangaList) {
+        guard let now = lists.first(where: { $0.id == l.id }) else { return }
+        if holds(now, m.id) { return now.items.filter { $0.id == m.id || $0.id.hasSuffix("::" + m.id) }.forEach { remove($0.id, from: l) } }
+        guard now.items.count < Self.mostItems else { return }
+        homes[m.id] = m.source
+        taken[l.id]?.remove(m.id)
+        edit(l.id) { $0.items.append(.init(id: m.id, name: m.title, altTitle: m.altTitle, poster: m.cover, addedAt: Self.now)) }
+    }
+    func remove(_ item: String, from l: MangaList) {
+        taken[l.id, default: []].insert(item)
+        edit(l.id) { $0.items.removeAll { $0.id == item } }
+    }
+    func adopt(_ new: [MangaList], removed: Set<String>) {
+        for var l in new {
+            let i = lists.firstIndex { $0.id == l.id }
+            for (n, x) in l.items.enumerated() where x.poster == nil { l.items[n].poster = i.flatMap { lists[$0].items.first { $0.id == x.id }?.poster } }
+            if let i { lists[i] = l } else { lists.append(l) }
+            taken[l.id] = nil
+        }
+        lists.removeAll { removed.contains($0.id) }
         save()
     }
 }

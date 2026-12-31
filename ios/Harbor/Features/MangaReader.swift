@@ -80,7 +80,13 @@ enum PageArt {
 /// Reads a list of chapters, with the modes and settings of the desktop's manga reader.
 struct MangaReader: View {
     struct Chapter: Identifiable, Hashable { var id: String; var title: String }
-    enum Panel: String, Identifiable { case chapters, settings, night; var id: String { rawValue } }
+    /// Bookmarks of the open title.
+    struct Marks {
+        var list: @MainActor () -> [MangaMark]
+        /// Chapter, page and how many pages it has.
+        var add: @MainActor (Int, Int, Int) -> Void
+    }
+    enum Panel: String, Identifiable { case chapters, settings, night, marks; var id: String { rawValue } }
     var title: String
     /// In reading order.
     var chapters: [Chapter]
@@ -90,6 +96,7 @@ struct MangaReader: View {
     var load: (Int) async throws -> [ComicPage]
     /// Chapter, page and how many pages it has.
     var turned: (Int, Int, Int) -> Void
+    var marks: Marks?
     @State var panel: Panel?
     @State private var prefs = ReaderPrefs.shared
     @State private var pages: [ComicPage] = []
@@ -140,9 +147,15 @@ struct MangaReader: View {
                 switch p {
                 case .chapters: MangaChapterPanel(chapters: chapters, current: index) { go($0); panel = nil }
                 case .settings: MangaSettings()
+                case .marks:
+                    MangaMarkPanel(marks: marks?.list() ?? []) { m in
+                        panel = nil
+                        if let i = chapters.firstIndex(where: { $0.id == m.chapterId }) { go(i, page: m.page - 1) }
+                    } known: { m in chapters.contains { $0.id == m.chapterId } }
                 case .night: ReaderPanel(title: "Night reading") { NightSettings() }
                 }
             }
+            .asksNames()
             .presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium)).presentationBackground(Theme.surface).environment(\.colorScheme, Theme.scheme).fontDesign(Theme.look.text)
         }
         .task { if pages.isEmpty { await open() } }
@@ -251,10 +264,11 @@ struct MangaReader: View {
             page = spreads.first { $0.contains(first) }?.first ?? first
         } catch { if i == index, !Task.isCancelled { self.error = error.localizedDescription } }
     }
-    private func go(_ i: Int) {
+    private func go(_ i: Int, page p: Int = 0) {
         guard chapters.indices.contains(i) else { return }
+        if i == index, p > 0, pages.indices.contains(p) { page = spreads.first { $0.contains(p) }?.first ?? p; return }
         index = i
-        start = 0
+        start = p
         Task { await open() }
     }
     private func turn(_ by: Int) {
@@ -267,6 +281,12 @@ struct MangaReader: View {
     private func tap(_ x: Double?) {
         if let x, x < 0.25 || x > 0.75 { turn((x > 0.5) != manga.rtl ? 1 : -1); return }
         withAnimation(.easeOut(duration: 0.2)) { bars.toggle() }
+    }
+
+    private var markHere: MangaMark? {
+        guard let marks, chapters.indices.contains(index) else { return nil }
+        let shown = manga.mode.isSpread ? spreads.first { $0.contains(current) } ?? [current] : [current]
+        return marks.list().first { $0.chapterId == chapters[index].id && shown.contains($0.page - 1) }
     }
 
     // MARK: Bars
@@ -282,6 +302,14 @@ struct MangaReader: View {
                 .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain).disabled(chapters.count < 2)
+            if let marks {
+                let here = markHere
+                ReaderIcon(name: here == nil ? "bookmark" : "bookmark.fill", label: here == nil ? "Bookmark this page" : "Remove the bookmark") {
+                    if let here { MangaShelf.shared.unmark(here) } else { marks.add(index, current, pages.count) }
+                }
+                .disabled(pages.isEmpty)
+                ReaderIcon(name: "list.star", label: "Bookmarks") { panel = .marks }
+            }
             ReaderIcon(name: hidesTracks ? "eye.slash.fill" : "eye", label: hidesTracks ? "Private reading is on" : "Read privately") { isPrivate.toggle() }.disabled(manga.privateReading)
             ReaderIcon(name: isNight ? "moon.fill" : "moon", label: "Night reading") { panel = .night }
             ReaderIcon(name: "gearshape", label: "Reader settings") { panel = .settings }
@@ -501,6 +529,49 @@ private struct MangaChapterPanel: View {
                 }
             }
             .onAppear { r.scrollTo(current, anchor: .center) }
+        }
+    }
+}
+
+/// Bookmarked pages, the newest first.
+struct MangaMarkPanel: View {
+    var marks: [MangaMark]
+    var open: (MangaMark) -> Void
+    /// The chapter may be gone, or come from other translators.
+    var known: (MangaMark) -> Bool
+    var body: some View {
+        ReaderPanel(title: "Bookmarks") {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if marks.isEmpty { EmptyNote(text: "Bookmark a page with the button at the top of the reader.") }
+                ForEach(marks) { m in MangaMarkRow(mark: m) { open(m) }.disabled(!known(m)).opacity(known(m) ? 1 : 0.5) }
+            }
+        }
+    }
+}
+struct MangaMarkRow: View {
+    var mark: MangaMark
+    var showsTitle = false
+    var open: () -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    if showsTitle { RemoteImage(mark.cover, side: 60, placeholder: "book.pages").frame(width: 42, height: 60).background(Theme.elevated).clipShape(.rect(cornerRadius: Theme.radius(6))) }
+                    VStack(alignment: .leading, spacing: 3) {
+                        if showsTitle { Text(mark.title).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).lineLimit(1) }
+                        Text(mark.name).font(.subheadline.weight(.medium)).lineLimit(2)
+                        Text("Page \(mark.page) of \(mark.totalPages) · \(Date(timeIntervalSince1970: mark.createdAt / 1000).formatted(.dateTime.day().month().year()))").font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .multilineTextAlignment(.leading).padding(12).background(Theme.elevated.opacity(0.6), in: .rect(cornerRadius: Theme.radius(12))).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            Menu {
+                Button("Rename", systemImage: "pencil") { NameQuestion.shared.ask("Rename bookmark", mark.name) { MangaShelf.shared.rename(mark, $0) } }
+                Button("Remove bookmark", systemImage: "trash", role: .destructive) { MangaShelf.shared.unmark(mark) }
+            } label: { Image(systemName: "ellipsis").frame(width: 40, height: 44).contentShape(.rect) }
+                .foregroundStyle(Theme.muted).accessibilityLabel("Bookmark options")
         }
     }
 }

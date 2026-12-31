@@ -11,11 +11,63 @@ enum Smoke {
     /// The book that scripts/photos.sh opens to photograph the reader while it reads aloud.
     static var demoBook: URL? { Files.list("Books", extensions: ["epub"]).first }
     /// A screen that is only reached by touch: "reader", "book", "manga-title" or "manga-reader".
-    static let demo: String? = env["HARBOR_OPEN"].flatMap { ["reader", "book", "manga-title", "manga-reader"].contains($0) ? $0 : nil }
+    static let demo: String? = env["HARBOR_OPEN"].flatMap { ["reader", "book", "manga-title", "manga-reader", "manga-library", "songs"].contains($0) ? $0 : nil }
     static var panel: String? { env["HARBOR_PANEL"].flatMap { $0.isEmpty ? nil : $0 } }
     static var mode: String? { env["HARBOR_MODE"].flatMap { $0.isEmpty ? nil : $0 } }
     private static let player = PlayerController.shared
     private static var results: [[String: Any]] = []
+
+    /// Fills a demo account that answers without a network, to photograph what only a signed-in user sees:
+    /// "home", "picker", "editor" or "pin".
+    static let account: String? = env["HARBOR_ACCOUNT"].flatMap { $0.isEmpty ? nil : $0 }
+    static func signInDemo() async {
+        let now = HarborSync.now
+        func profile(_ id: String, _ name: String, _ avatar: String, _ color: String, _ more: [String: Any] = [:]) -> [String: Any] {
+            ["syncId": id, "name": name, "avatar": avatar, "color": color, "isPrimary": id == "d1", "settingsLinked": true, "createdAt": now, "updatedAt": now].merging(more) { $1 }
+        }
+        func track(_ id: Int, _ title: String, _ artist: String) -> [String: Any] {
+            ["id": "deezer:track:\(id)", "connectorId": "catalog", "sourceId": "\(id)", "title": title, "artist": artist, "artwork": "", "durationSeconds": 200, "durationLabel": "3:20", "explicit": false, "mediaKind": "audio"]
+        }
+        let songs = [track(3135556, "Harder, Better, Faster, Stronger", "Daft Punk"), track(1109731, "Lose Yourself", "Eminem"), track(3135553, "One More Time", "Daft Punk")]
+        func item(_ id: String, _ name: String) -> [String: Any] { ["id": id, "type": "manga", "name": name, "addedAt": now] }
+        let docs: [String: [String: Any]] = [
+            "account:profiles": ["profiles": [profile("d1", "Alex", "/avatars/harbor_person_05.webp", "#7dd3fc"), profile("d2", "Sam", "/avatars/harbor_cat_02.webp", "#f472b6"),
+                                              profile("d3", "Robin", "/avatars/harbor_space_01.webp", "#a3e635"),
+                                              profile("d4", "Junior", "/kids/avatars/kid-2.webp", "#fbbf24", ["kid": ["age": 7, "curfewMinutes": 60]])]],
+            "d1:mangafav": ["v": 1, "items": [
+                "b:bm1": ["b": ["id": "bm1", "mangaId": "m1", "title": "The Lighthouse", "sourceId": "demo", "chapterId": "c4", "chapterLabel": "Chapter 4", "page": 12, "totalPages": 24, "name": "The storm begins", "createdAt": now]],
+                "b:bm2": ["b": ["id": "bm2", "mangaId": "m2", "title": "Paper Boats", "sourceId": "demo", "chapterId": "c1", "chapterLabel": "Chapter 1", "page": 3, "totalPages": 18, "name": "Chapter 1 · p3", "createdAt": now - 9e7]],
+            ]],
+            "d1:mangalists": ["v": 1, "items": [
+                "l1": ["id": "l1", "name": "Read next", "description": "For the long train ride", "createdAt": now, "updatedAt": now, "items": [item("m1", "The Lighthouse"), item("m2", "Paper Boats"), item("m3", "Night Ferry")]],
+                "l2": ["id": "l2", "name": "Finished", "createdAt": now, "updatedAt": now - 1, "items": [item("m3", "Night Ferry")]],
+            ]],
+            "d1:music": ["v": 1, "items": [
+                "like:deezer:track:3135556": ["like": songs[0]], "like:deezer:track:1109731": ["like": songs[1]],
+                "list:p1": ["name": "Evening", "tracks": songs], "history": ["history": songs],
+            ]],
+        ]
+        HarborAccount.stub = { _, path, body, _ in
+            if path.hasSuffix("/login") || path.hasSuffix("/refresh") { return (200, ["token": "t", "refresh": "r", "user": ["username": "demo"]]) }
+            if path.contains("/state") { return (200, ["rev": 9, "docs": docs.map { ["key": $0.key, "rev": 9, "value": $0.value] as [String: Any] }]) }
+            if path.contains("/push"), let k = ((body?["writes"] as? [[String: Any]])?.first)?["key"] { return (200, ["results": [["key": k, "ok": true, "rev": 10] as [String: Any]]]) }
+            return (404, [:])
+        }
+        try? await HarborAccount.shared.signIn(username: "demo", password: "demo")
+        ProfileLock.set("1234", .profile, "d2")
+        await HarborSync.shared.sync(force: true)
+        if account != "home" { ProfileGate.shared.open() }
+    }
+    static func demoNotes(_ f: URL) async {
+        guard let b = try? await BookTarget.file(f, nil).resolve(), let c = try? await b.load().first else { return }
+        func note(_ id: String, _ line: Int, _ start: Int, _ end: Int, _ text: String, _ color: Int, _ title: String = "", _ body: String = "", tags: [String] = [], reference: Bool = false) {
+            BookNotes.shared.put(BookNote(id: id, chapterId: c.id, chapterLabel: c.title, volumeLabel: "Chapters", ranges: [.init(line: line, start: start, end: end)], text: text, color: BookNote.inks[color],
+                                          density: 58, title: title, body: body, tags: tags, reference: reference, createdAt: Double(line)), in: b.id)
+        }
+        note("an1", 1, 4, 37, "harbor was quiet before sunrise, ", 0, "How it opens", "The quiet at the start comes back at the end.", tags: ["opening"])
+        note("an2", 2, 0, 4, "Mara", 5, reference: true)
+        note("an3", 3, 9, 37, "a single light moved along t", 3)
+    }
 
     struct Failed: Error { var message: String }
     private static func check(_ ok: Bool, _ message: String) throws { if !ok { throw Failed(message: message) } }
@@ -237,11 +289,14 @@ struct DemoScreen: View {
     @State private var ref: MangaRef?
     @State private var book: Book?
     @State private var error: String?
+    @State private var isReady = false
     var body: some View {
         Group {
             switch Smoke.demo {
-            case "reader": if let f = Smoke.demoBook { BookReader(target: .file(f, nil), listen: Smoke.mode == nil, panel: Smoke.panel.flatMap(BookReader.Panel.init)) }
+            case "reader": if let f = Smoke.demoBook, isReady { BookReader(target: .file(f, nil), listen: Smoke.mode == nil, panel: Smoke.panel.flatMap(BookReader.Panel.init)) }
             case "book": if let book { NavigationStack { BookView(book: book) } }
+            case "manga-library": NavigationStack { MangaLibraryView(part: Smoke.panel == "lists" ? .lists : .marks) }
+            case "songs": NavigationStack { SongsView(part: .likes) }
             case "manga-title": if let ref { NavigationStack { MangaView(source: ref.source, manga: ref.manga) } }
             default:
                 if let ref {
@@ -254,11 +309,13 @@ struct DemoScreen: View {
         }
         .overlay { if let error { Text(error) } }
         .task {
+            if Smoke.demo == "reader", Smoke.panel == "notes" || Smoke.mode == "notes", let f = Smoke.demoBook { await Smoke.demoNotes(f) }
+            isReady = true
             ReaderPrefs.shared.book.mode = Smoke.mode.flatMap(BookPrefs.Mode.init) ?? .harbor
             ReaderPrefs.shared.manga.mode = Smoke.mode.flatMap(MangaPrefs.Mode.init) ?? .long
             do {
                 if Smoke.demo == "book" { book = try await Gutendex.books().books.first }
-                if Smoke.demo?.hasPrefix("manga") == true, let s = try await Suwayomi.saved?.sources().first, let m = try await s.browse(search: "", page: 1).items.first { ref = MangaRef(s, m) }
+                if Smoke.demo?.hasPrefix("manga") == true, Smoke.demo != "manga-library", let s = try await Suwayomi.saved?.sources().first, let m = try await s.browse(search: "", page: 1).items.first { ref = MangaRef(s, m) }
             } catch { self.error = error.localizedDescription }
         }
     }

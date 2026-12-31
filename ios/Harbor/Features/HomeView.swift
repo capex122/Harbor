@@ -10,7 +10,9 @@ struct CatalogRef: Hashable, Identifiable {
     var paged = false
     var id: String { "\(transport)|\(type)|\(catalog)|\(genre ?? "")" }
 
-    func load(skip: Int = 0) async throws -> [Meta] {
+    func load() async throws -> [Meta] { await Access.shown(try await page()) }
+    /// Everything the addon has at this place, also what this profile does not see.
+    func page(skip: Int = 0) async throws -> [Meta] {
         var extras: [(String, String)] = []
         if let genre { extras.append(("genre", genre)) }
         if skip > 0 { extras.append(("skip", String(skip))) }
@@ -31,7 +33,7 @@ struct HomeView: View {
                 if let hero { HeroView(meta: hero) }
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        ForEach(Filter.allCases, id: \.self) { f in Chip(title: f.rawValue, on: filter == f) { filter = f } }
+                        ForEach(Filter.allCases.filter { $0 == .all || !Access.hides($0.rawValue.lowercased()) }, id: \.self) { f in Chip(title: f.rawValue, on: filter == f) { filter = f } }
                     }
                     .padding(.horizontal)
                 }
@@ -244,6 +246,8 @@ struct CatalogView: View {
     @State private var items: [Meta] = []
     @State private var isLoading = false
     @State private var atEnd = false
+    /// Everything that was received, also what this profile does not see.
+    @State private var taken: Set<String> = []
     @State private var error: String?
 
     var body: some View {
@@ -267,6 +271,7 @@ struct CatalogView: View {
         }
         .task(id: genre) {
             items = []
+            taken = []
             atEnd = false
             isLoading = false
             await more()
@@ -281,12 +286,17 @@ struct CatalogView: View {
         r.genre = genre ?? ref.genre
         let asked = genre
         do {
-            let page = try await r.load(skip: items.count)
-            guard asked == genre else { return }
-            let known = Set(items.map(\.id))
-            let new = page.filter { !known.contains($0.id) }
-            items += new
-            atEnd = new.isEmpty
+            // A page may hold nothing this profile sees, so a few are asked for before giving up.
+            for _ in 0..<5 {
+                let page = try await r.page(skip: taken.count)
+                guard asked == genre else { return }
+                let new = page.filter { !taken.contains($0.id) }
+                taken.formUnion(new.map(\.id))
+                let shown = Access.shown(new)
+                items += shown
+                atEnd = new.isEmpty
+                if atEnd || !shown.isEmpty || !ref.paged { break }
+            }
         } catch {
             guard asked == genre else { return }
             self.error = error.localizedDescription
@@ -356,7 +366,7 @@ struct SearchView: View {
                 group.addTask {
                     let items = (try? await AddonClient.catalog(a.transportUrl, type: c.type, id: c.id, extras: [("search", q)])) ?? []
                     let name = a.manifest.id.contains("kitsu") ? "Anime" : c.type == "movie" ? "Movies" : c.type == "series" ? "Shows" : c.type.capitalized
-                    return (i, name, items)
+                    return (i, name, await Access.shown(items))
                 }
             }
             return await group.reduce(into: []) { $0.append($1) }

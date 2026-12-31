@@ -11,8 +11,10 @@ struct HarborApp: App {
                 .task {
                     #if DEBUG
                     if Smoke.isRequested { await Smoke.run(); return }
+                    if Smoke.account != nil { await Smoke.signInDemo(); return }
                     #endif
                     await AddonStore.shared.start()
+                    await ProfileGate.shared.passed()
                     try? await StremioAccount.shared.sync()
                     await HarborSync.shared.sync()
                     await ResponseCache.shared.trim()
@@ -25,10 +27,19 @@ struct HarborApp: App {
                 Library.shared.flush()
                 HarborSync.shared.flush()
                 SourceEngine.shared.close()
+                ProfileGate.shared.left()
             case .active:
+                if ProfileGate.shared.returned() { Self.closeSheets() }
+                guard !ProfileGate.shared.isOpen else { return }
                 Task { try? await StremioAccount.shared.sync(); await HarborSync.shared.sync() }
             default: break
             }
+        }
+    }
+    /// What the last user had open would lie over the question who is watching.
+    private static func closeSheets() {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for w in scene.windows { w.rootViewController?.dismiss(animated: false) }
         }
     }
 }

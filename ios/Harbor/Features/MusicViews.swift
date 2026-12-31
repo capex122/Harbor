@@ -11,11 +11,18 @@ struct MusicView: View {
     @State private var error: String?
     @State private var connecting = false
     @State private var importing = false
+    @State private var shelf = MusicShelf.shared
 
     var body: some View {
         List {
             if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.accent).listRowBackground(Color.clear) }
             if !query.isEmpty { tracks("Results", found) } else {
+                Section {
+                    link("Liked songs", "heart.fill", shelf.likes.count, .likes)
+                    link("Playlists", "music.note.list", shelf.lists.count, .lists)
+                    link("Recently played", "clock", shelf.history.count, .history)
+                }
+                .listRowBackground(Theme.surface)
                 if let server {
                     Section(header: SectionNote { Text("Newest on your server") }) {
                         ScrollView(.horizontal) {
@@ -82,9 +89,105 @@ struct MusicView: View {
             if !Task.isCancelled { found = a + b }
         }
     }
+    private func link(_ title: String, _ icon: String, _ count: Int, _ part: SongsView.Part) -> some View {
+        NavigationLink { if part == .lists { PlaylistsView() } else { SongsView(part: part) } } label: {
+            HStack { Label(title, systemImage: icon); Spacer(); Text("\(count)").monospacedDigit().foregroundStyle(Theme.muted) }.frame(minHeight: 34)
+        }
+    }
     private func tracks(_ title: String, _ list: [Track]) -> some View {
         Section(title) { ForEach(Array(list.enumerated()), id: \.element.id) { i, t in TrackRow(track: t) { MusicPlayer.shared.play(list, at: i) } } }
             .listRowBackground(Theme.surface)
+    }
+}
+
+/// Liking a song and putting it into a playlist.
+struct SongActions: View {
+    var track: Track
+    @State private var shelf = MusicShelf.shared
+    var body: some View {
+        let liked = shelf.isLiked(track.id)
+        Button(liked ? "Remove from liked songs" : "Like", systemImage: liked ? "heart.slash" : "heart") { shelf.toggleLike(track) }
+        Menu("Add to playlist", systemImage: "text.badge.plus") {
+            ForEach(shelf.lists) { l in
+                let has = l.tracks.contains { $0.id == track.id }
+                Button { has ? shelf.remove([track.id], from: l) : shelf.add(track, to: l) } label: { Label(l.name, systemImage: has ? "checkmark" : "music.note.list") }
+            }
+            Divider()
+            Button("New playlist", systemImage: "plus") { NameQuestion.shared.ask("New playlist", "") { shelf.create($0, with: track) } }
+        }
+    }
+}
+
+/// Liked songs, the last played ones, or a playlist.
+struct SongsView: View {
+    enum Part: Hashable { case likes, history, lists, list(String) }
+    var part: Part
+    @State private var shelf = MusicShelf.shared
+    @Environment(\.dismiss) private var dismiss
+    private var list: SongList? { if case .list(let id) = part { shelf.lists.first { $0.id == id } } else { nil } }
+    private var songs: [Song] { part == .likes ? shelf.likes : part == .history ? shelf.history : list?.tracks ?? [] }
+    var body: some View {
+        let songs = songs, queue = songs.map(\.track)
+        List {
+            if !songs.isEmpty {
+                HStack(spacing: 10) {
+                    Button { MusicPlayer.shared.play(queue, at: 0) } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(PillButton(kind: .main))
+                    Button { MusicPlayer.shared.play(queue.shuffled(), at: 0) } label: { Label("Shuffle", systemImage: "shuffle") }.buttonStyle(PillButton())
+                }
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+            ForEach(Array(queue.enumerated()), id: \.element.id) { i, t in
+                TrackRow(track: t) { MusicPlayer.shared.play(queue, at: i) }.listRowBackground(Theme.surface)
+                    .deleteDisabled(part == .history).moveDisabled(list == nil)
+            }
+            .onDelete { at in
+                let gone = at.map { queue[$0] }
+                if let list { shelf.remove(Set(gone.map(\.id)), from: list) } else { gone.forEach { shelf.toggleLike($0) } }
+            }
+            .onMove { from, to in if let list { shelf.move(from, to, in: list) } }
+        }
+        .harborList()
+        .overlay {
+            if songs.isEmpty {
+                Message(title: "No songs yet", icon: part == .likes ? "heart" : "music.note",
+                        text: part == .likes ? "Hold a song and choose Like." : part == .history ? "Songs you play appear here." : "Hold a song and choose Add to playlist.")
+            }
+        }
+        .navigationTitle(part == .likes ? "Liked songs" : part == .history ? "Recently played" : list?.name ?? "").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let list {
+                Menu("Playlist", systemImage: "ellipsis.circle") {
+                    Button("Rename", systemImage: "pencil") { NameQuestion.shared.ask("Rename playlist", list.name) { shelf.rename(list, $0) } }
+                    Button("Delete playlist", systemImage: "trash", role: .destructive) { dismiss(); shelf.delete(list) }
+                }
+            }
+        }
+    }
+}
+
+private struct PlaylistsView: View {
+    @State private var shelf = MusicShelf.shared
+    var body: some View {
+        List {
+            ForEach(shelf.lists) { l in
+                NavigationLink { SongsView(part: .list(l.id)) } label: {
+                    HStack(spacing: 12) {
+                        RemoteImage(url: l.tracks.first { $0.artwork?.isEmpty == false }?.track.artwork, side: 44, placeholder: "music.note.list").frame(width: 44, height: 44)
+                            .background(Theme.elevated).clipShape(.rect(cornerRadius: Theme.radius(6)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                            Text(l.tracks.count == 1 ? "1 song" : "\(l.tracks.count) songs").font(.caption).foregroundStyle(Theme.muted)
+                        }
+                    }
+                }
+                .listRowBackground(Theme.surface)
+            }
+            .onDelete { at in at.map { shelf.lists[$0] }.forEach { shelf.delete($0) } }
+        }
+        .harborList()
+        .overlay { if shelf.lists.isEmpty { Message(title: "No playlists yet", icon: "music.note.list", text: "Make one with the plus button.") } }
+        .navigationTitle("Playlists").navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("New playlist", systemImage: "plus") { NameQuestion.shared.ask("New playlist", "") { shelf.create($0) } } }
     }
 }
 
@@ -92,6 +195,7 @@ private struct TrackRow: View {
     var track: Track
     var play: () -> Void
     @State private var music = MusicPlayer.shared
+    @State private var shelf = MusicShelf.shared
     var body: some View {
         Button(action: play) {
             HStack(spacing: 12) {
@@ -101,11 +205,13 @@ private struct TrackRow: View {
                     Text(track.artist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if shelf.isLiked(track.id) { Image(systemName: "heart.fill").font(.caption2).foregroundStyle(Theme.accent).accessibilityLabel("Liked") }
                 if track.isPreview { Text("Preview").font(.caption2).foregroundStyle(Theme.muted) }
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .contextMenu { SongActions(track: track) }
     }
 }
 
@@ -158,6 +264,7 @@ struct MiniPlayer: View {
 private struct NowPlayingView: View {
     @State private var music = MusicPlayer.shared
     @State private var dragging: Double?
+    @State private var shelf = MusicShelf.shared
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(spacing: 26) {
@@ -185,9 +292,19 @@ private struct NowPlayingView: View {
                 Button("Next", systemImage: "forward.fill") { music.next() }.disabled(music.index + 1 >= music.queue.count)
             }
             .labelStyle(.iconOnly).font(.title).foregroundStyle(Theme.ink)
+            if let t = music.current {
+                HStack(spacing: 44) {
+                    let liked = shelf.isLiked(t.id)
+                    Button(liked ? "Remove from liked songs" : "Like", systemImage: liked ? "heart.fill" : "heart") { shelf.toggleLike(t) }
+                        .labelStyle(.iconOnly).foregroundStyle(liked ? Theme.accent : Theme.ink).frame(width: 44, height: 44)
+                    Menu { SongActions(track: t) } label: { Image(systemName: "text.badge.plus").frame(width: 44, height: 44) }.accessibilityLabel("Add to playlist")
+                }
+                .font(.title3)
+            }
+            if let e = music.error { Text(e).font(.footnote).foregroundStyle(Theme.accent).multilineTextAlignment(.center) }
         }
         .padding(28).frame(maxWidth: .infinity, maxHeight: .infinity).backdrop()
-        .presentationDragIndicator(.visible)
+        .presentationDragIndicator(.visible).asksNames()
         .onChange(of: music.current == nil) { _, gone in if gone { dismiss() } }
     }
     private func clock(_ s: Double) -> String { let t = Int(max(0, s)); return String(format: "%d:%02d", t / 60, t % 60) }

@@ -59,5 +59,21 @@ final class AddonStore {
         save()
     }
 
+    /// Every profile has its own add-ons.
+    func swap(from old: String, to new: String) {
+        Files.save(addons, old + "-addons.json")
+        let mine = Files.load([Addon].self, new + "-addons.json")
+        addons = mine ?? []
+        isNew = mine == nil
+        save()
+    }
+    @ObservationIgnored private var isNew = false
+    /// Once, for a profile that is used here for the first time.
+    func borrow(from profile: String) {
+        guard isNew, let theirs = Files.load([Addon].self, profile + "-addons.json") else { return }
+        isNew = false
+        merge(theirs)
+    }
+
     private func save() { Files.save(addons, "addons.json") }
 }

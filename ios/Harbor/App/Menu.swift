@@ -10,6 +10,14 @@ final class Navigator {
     private var paths: [Tab: NavigationPath] = [:]
     /// The page under More that the menu opened.
     private var section: Route?
+    /// Changes with the profile.
+    private(set) var visit = 0
+    func restart() {
+        paths = [:]
+        section = nil
+        tab = Tab.allCases.first { Access.allows($0) } ?? .more
+        visit += 1
+    }
 
     private init() {
         let env = ProcessInfo.processInfo.environment
@@ -57,6 +65,8 @@ struct MenuItem: Identifiable, Hashable {
         MenuItem(title: "Live TV", icon: "antenna.radiowaves.left.and.right", tab: .live), MenuItem(title: "Library", icon: "bookmark.fill", tab: .library),
         MenuItem(title: "More", icon: "square.grid.2x2.fill", tab: .more),
     ]
+    @MainActor static var shownMain: [MenuItem] { main.filter { Access.allows($0) } }
+    @MainActor static var shown: [MenuItem] { all.filter { Access.allows($0) } }
     /// Every section, for menus with room for them.
     static let all = Array(main.prefix(4)) + [
         MenuItem(title: "Manga", icon: "book.pages.fill", tab: .more, route: .manga), MenuItem(title: "Books", icon: "books.vertical.fill", tab: .more, route: .books),
@@ -96,7 +106,7 @@ struct BottomMenu: View {
             dockRow
             ScrollViewReader { r in
                 ScrollView(.horizontal) { dockRow }.scrollIndicators(.hidden)
-                    .onAppear { if let i = MenuItem.all.first(where: { nav.isOpen($0, in: MenuItem.all) }) { r.scrollTo(i.id, anchor: .center) } }
+                    .onAppear { if let i = MenuItem.shown.first(where: { nav.isOpen($0, in: MenuItem.shown) }) { r.scrollTo(i.id, anchor: .center) } }
             }
         }
         .background(Theme.surface.opacity(0.96)).clipShape(.rect(cornerRadius: 22))
@@ -106,8 +116,8 @@ struct BottomMenu: View {
     }
     private var dockRow: some View {
         HStack(spacing: 6) {
-            ForEach(MenuItem.all) { i in
-                button(i, in: MenuItem.all) { on in
+            ForEach(MenuItem.shown) { i in
+                button(i, in: MenuItem.shown) { on in
                     VStack(spacing: 4) {
                         Image(systemName: i.icon).font(.system(size: 17, weight: .medium)).foregroundStyle(on ? Theme.look.onAccent : Theme.muted)
                             .frame(width: 44, height: 44).background(on ? Theme.accent : Theme.elevated, in: .rect(cornerRadius: 14))
@@ -122,8 +132,8 @@ struct BottomMenu: View {
     }
     private var pill: some View {
         HStack(spacing: 2) {
-            ForEach(MenuItem.main) { i in
-                button(i, in: MenuItem.main) { on in
+            ForEach(MenuItem.shownMain) { i in
+                button(i, in: MenuItem.shownMain) { on in
                     HStack(spacing: 7) {
                         Image(systemName: i.icon).font(.system(size: 17, weight: .medium))
                         if on { Text(i.title).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize() }
@@ -143,8 +153,8 @@ struct BottomMenu: View {
     private var bar: some View {
         let words = Theme.look.id == Look.noir.id
         return HStack(spacing: 0) {
-            ForEach(MenuItem.main) { i in
-                button(i, in: MenuItem.main) { on in
+            ForEach(MenuItem.shownMain) { i in
+                button(i, in: MenuItem.shownMain) { on in
                     VStack(spacing: 4) {
                         Rectangle().fill(on ? Theme.accent : .clear).frame(height: 2)
                         Spacer(minLength: 0)
@@ -161,8 +171,8 @@ struct BottomMenu: View {
     }
     private var icons: some View {
         HStack(spacing: 0) {
-            ForEach(MenuItem.main) { i in
-                button(i, in: MenuItem.main) { on in
+            ForEach(MenuItem.shownMain) { i in
+                button(i, in: MenuItem.shownMain) { on in
                     Image(systemName: i.icon).font(.system(size: 19, weight: .medium)).foregroundStyle(on ? Theme.accent : Theme.subtle)
                         .frame(width: 52, height: 40).background(on ? Theme.accent.opacity(0.16) : .clear, in: .rect(cornerRadius: Theme.radius(14)))
                         .frame(maxWidth: .infinity).frame(height: 52)
@@ -178,18 +188,21 @@ struct BottomMenu: View {
 struct SideMenu: View {
     var width: CGFloat
     @State private var nav = Navigator.shared
+    @State private var splash = Splash.shared
     private var isNarrow: Bool { width < 100 }
     var body: some View {
         ScrollView {
             VStack(alignment: isNarrow ? .center : .leading, spacing: 4) {
                 HStack(spacing: 10) {
-                    Image(systemName: "sailboat.fill").font(.title3)
+                    Image("harbor-mark").resizable().scaledToFit().frame(width: 28, height: 28)
+                        .opacity(splash.isFlying ? 0 : 1)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { splash.harbor = $0 }
                     if !isNarrow { Text("Harbor").font(.system(.title3, design: Theme.look.heading).weight(.semibold)) }
                 }
                 .foregroundStyle(Theme.look.id == Look.velvet.id ? Theme.accent : Theme.ink).padding(.horizontal, 12).padding(.vertical, 18).accessibilityHidden(true)
-                ForEach(MenuItem.all) { i in
-                    let on = nav.isOpen(i, in: MenuItem.all)
-                    Button { nav.open(i, in: MenuItem.all) } label: {
+                ForEach(MenuItem.shown) { i in
+                    let on = nav.isOpen(i, in: MenuItem.shown)
+                    Button { nav.open(i, in: MenuItem.shown) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: i.icon).font(.system(size: 17)).frame(width: 24)
                             if !isNarrow { Text(i.title).font(.subheadline.weight(on ? .semibold : .regular)); Spacer(minLength: 0) }

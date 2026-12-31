@@ -19,8 +19,50 @@ struct PassageKey: Equatable {
     }
 }
 
+/// A part of a paragraph with the colour of a highlight.
+struct PaintedPassage: Equatable {
+    var note: String
+    var key: PassageKey
+    var start: Int
+    var end: Int
+    var color: String
+    var density: Double
+
+    static func all(_ notes: [BookNote], in paragraphs: [String]) -> [PaintedPassage] {
+        notes.flatMap { n -> [PaintedPassage] in
+            func passage(_ line: Int, _ start: Int, _ end: Int) -> PaintedPassage? {
+                guard paragraphs.indices.contains(line), start < end else { return nil }
+                return PaintedPassage(note: n.id, key: PassageKey(paragraphs, line), start: start, end: end, color: n.color, density: n.density)
+            }
+            let direct = n.ranges.compactMap { passage($0.line, $0.start, $0.end) }
+            guard n.reference, !n.text.isEmpty else { return direct }
+            var out = direct
+            for (i, p) in paragraphs.enumerated() {
+                for r in places(of: n.text, in: p) where !n.ranges.contains(where: { $0.line == i && $0.start < r.upperBound && $0.end > r.lowerBound }) {
+                    if let x = passage(i, r.lowerBound, r.upperBound) { out.append(x) }
+                }
+            }
+            return out
+        }
+    }
+    /// Whole words only, without regard to case and accents, as referenceRanges in src/views/ebook/harbor-reader.tsx.
+    static func places(of words: String, in text: String) -> [Range<Int>] {
+        let words = words.trimmingCharacters(in: .whitespacesAndNewlines), t = text as NSString
+        func isWord(_ c: Character?) -> Bool { c.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false }
+        var out: [Range<Int>] = [], from = 0
+        while from < t.length, !words.isEmpty {
+            let r = t.range(of: words, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: from, length: t.length - from))
+            guard r.location != NSNotFound, r.length > 0 else { break }
+            let end = r.location + r.length
+            if !(isWord(words.first) && isWord(t.substring(to: r.location).last)), !(isWord(words.last) && isWord(t.substring(from: end).first)) { out.append(r.location..<end) }
+            from = end
+        }
+        return out
+    }
+}
+
 struct BookReader: View {
-    enum Panel: String, Identifiable { case chapters, search, bookmarks, settings, voices; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case chapters, search, bookmarks, notes, settings, voices; var id: String { rawValue } }
     var target: BookTarget
     /// A chapter the user picked; otherwise the reader opens where the user stopped.
     var first: Int?
@@ -29,6 +71,9 @@ struct BookReader: View {
     @State private var prefs = ReaderPrefs.shared
     @State private var narrator = Narrator.shared
     @State private var shelf = BookShelf.shared
+    @State private var notes = BookNotes.shared
+    @State private var painted: [PaintedPassage] = []
+    @State private var editing: BookNote?
     @State private var remote = PageRemote()
     @State private var book: ReadableBook?
     @State private var chapters: [BookChapter] = []
@@ -67,8 +112,8 @@ struct BookReader: View {
                 else if let content, let book {
                     BookPage(content: content, root: book.root, prefs: prefs.book, isRightToLeft: isRightToLeft, size: full,
                              top: g.safeAreaInsets.top + 58, bottom: g.safeAreaInsets.bottom + 84, start: fraction,
-                             startAt: startLine.flatMap { paragraphs.indices.contains($0) ? PassageKey(paragraphs, $0) : nil }, marked: marked, remote: remote,
-                             moved: moved, tapped: tapped, jump: jump)
+                             startAt: startLine.flatMap { paragraphs.indices.contains($0) ? PassageKey(paragraphs, $0) : nil }, marked: marked, painted: painted, remote: remote,
+                             moved: moved, tapped: tapped, jump: jump, picked: picked) { id in editing = mine.first { $0.id == id } }
                         .id(chapter)
                         .brightness(max(0, prefs.book.brightness - 100) / 200)
                         .ignoresSafeArea()
@@ -84,6 +129,10 @@ struct BookReader: View {
         .sheet(item: $panel) { p in
             sheet(p).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium)).presentationBackground(Theme.surface).environment(\.colorScheme, Theme.scheme).fontDesign(Theme.look.text)
         }
+        .sheet(item: $editing) { n in
+            if let book { NoteEditor(note: n, book: book.id, title: book.title).presentationBackground(Theme.surface).environment(\.colorScheme, Theme.scheme).fontDesign(Theme.look.text) }
+        }
+        .onChange(of: mine) { paint() }
         .onChange(of: narrator.chapter) { _, i in
             if isListening, i != chapter { fraction = 0; chapter = i; Task { await show() } }
         }
@@ -103,7 +152,7 @@ struct BookReader: View {
             }
             .lineLimit(1).frame(maxWidth: .infinity)
             icon("magnifyingglass", "Search chapter") { panel = .search }
-            icon("bookmark", "Bookmarks") { panel = .bookmarks }
+            icon("book.closed", "Bookmarks and notes") { panel = .bookmarks }
             icon("textformat.size", "Reading settings") { panel = .settings }
         }
         .foregroundStyle(ink).padding(.horizontal, 6).frame(height: 50)
@@ -173,15 +222,54 @@ struct BookReader: View {
         switch p {
         case .chapters: ChapterPanel(chapters: chapters, current: chapter) { go($0); panel = nil }
         case .search: SearchPanel(paragraphs: paragraphs) { see(line: $0); panel = nil }
-        case .bookmarks:
-            BookmarkPanel(marks: book.flatMap { shelf.marks[$0.id] } ?? []) { m in
+        case .bookmarks, .notes:
+            BookmarkPanel(showsNotes: p == .notes, marks: book.flatMap { shelf.marks[$0.id] } ?? [], notes: mine, open: { see($0.chapterId, $0.line) }, read: { see($0.chapterId, $0.ranges.first?.line ?? 0) }) { n in
                 panel = nil
-                guard let i = ReadableBook.find(m.chapterId, in: chapters) else { return }
-                if i == chapter { see(line: m.line) } else { go(i, line: m.line) }
-            }
+                // One sheet has to be gone before the next can open.
+                Task { try? await Task.sleep(for: .milliseconds(600)); editing = n }
+            } remove: { n in if let book { notes.remove(n, from: book.id) } }
         case .settings: BookSettings()
         case .voices: VoicePanel()
         }
+    }
+
+    private func see(_ id: String, _ line: Int) {
+        panel = nil
+        guard let i = ReadableBook.find(id, in: chapters) else { return }
+        if i == chapter { see(line: line) } else { go(i, line: line) }
+    }
+
+    // MARK: Highlights
+
+    private var mine: [BookNote] { book.flatMap { notes.notes[$0.id] } ?? [] }
+    private func paint() {
+        painted = chapters.isEmpty ? [] : PaintedPassage.all(mine.filter { ReadableBook.find($0.chapterId, in: chapters) == chapter }, in: paragraphs)
+    }
+    /// The user marked words on the page.
+    private func picked(_ parts: [PagePick], _ writes: Bool) {
+        guard let book, chapters.indices.contains(chapter) else { return }
+        let c = chapters[chapter]
+        var ranges: [BookNote.Range] = [], words: [String] = []
+        for p in parts {
+            guard let line = PassageKey.line(p.text, p.turn, in: paragraphs) else { continue }
+            let whole = p.text as NSString
+            guard p.start < p.end, p.end <= whole.length else { continue }
+            let said = whole.substring(with: NSRange(location: p.start, length: p.end - p.start))
+            var start = p.start
+            if paragraphs[line] != p.text {
+                let r = (paragraphs[line] as NSString).range(of: said)
+                guard r.location != NSNotFound else { continue }
+                start = r.location
+            }
+            ranges.append(.init(line: line, start: start, end: start + (said as NSString).length))
+            words.append(said)
+        }
+        guard !ranges.isEmpty else { return }
+        let now = HarborSync.now
+        let n = BookNote(id: "an" + String(Int(now), radix: 36), chapterId: c.id, chapterLabel: c.title, volumeLabel: c.volume ?? "Chapters", ranges: ranges,
+                         text: words.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), color: BookNote.inks[0], density: 58, title: "", body: "", tags: [], reference: false, createdAt: now)
+        notes.put(n, in: book.id)
+        if writes { editing = n }
     }
 
     // MARK: Loading
@@ -217,6 +305,7 @@ struct BookReader: View {
         guard let book, chapters.indices.contains(chapter) else { return }
         let i = chapter
         content = nil
+        painted = []
         tracked = nil
         savedMark = false
         error = nil
@@ -231,6 +320,7 @@ struct BookReader: View {
             paragraphs = text
             if !text.isEmpty { language = Narrator.language(text) }
             narrator.prepare(language: language)
+            paint()
             content = c
         } catch { if i == chapter, !Task.isCancelled { self.error = error.localizedDescription } }
     }
@@ -404,28 +494,121 @@ private struct SearchPanel: View {
 }
 
 private struct BookmarkPanel: View {
+    @State var showsNotes: Bool
     var marks: [BookMark]
+    var notes: [BookNote]
     var open: (BookMark) -> Void
+    var read: (BookNote) -> Void
+    var edit: (BookNote) -> Void
+    var remove: (BookNote) -> Void
     var body: some View {
-        ReaderPanel(title: "Bookmarks") {
+        ReaderPanel(title: showsNotes ? "Highlights and notes" : "Bookmarks") {
             LazyVStack(alignment: .leading, spacing: 10) {
-                if marks.isEmpty { EmptyNote(text: "Bookmark a passage with the button at the bottom of the page.") }
-                ForEach(marks) { m in
-                    HStack(spacing: 8) {
-                        Button { open(m) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(m.chapterTitle).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).lineLimit(1)
-                                Text(m.preview).font(.subheadline).lineLimit(3)
-                                Text(Date(timeIntervalSince1970: m.createdAt / 1000), format: .dateTime.day().month().year()).font(.caption2).foregroundStyle(Theme.subtle)
+                OptionRow(options: [(false, "Bookmarks"), (true, "Highlights")], value: $showsNotes).padding(.bottom, 6)
+                if showsNotes {
+                    if notes.isEmpty { EmptyNote(text: "Hold a word in the text, mark a passage and choose Highlight or Add note.") }
+                    ForEach(notes) { n in row(n) }
+                } else {
+                    if marks.isEmpty { EmptyNote(text: "Bookmark a passage with the button at the bottom of the page.") }
+                    ForEach(marks) { m in row(m) }
+                }
+            }
+        }
+    }
+    private func row(_ m: BookMark) -> some View {
+        HStack(spacing: 8) {
+            Button { open(m) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(m.chapterTitle).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).lineLimit(1)
+                    Text(m.preview).font(.subheadline).lineLimit(3)
+                    Text(Date(timeIntervalSince1970: m.createdAt / 1000), format: .dateTime.day().month().year()).font(.caption2).foregroundStyle(Theme.subtle)
+                }
+                .multilineTextAlignment(.leading).panelRow()
+            }
+            .buttonStyle(.plain)
+            ReaderIcon(name: "trash", label: "Remove bookmark") { BookShelf.shared.unmark(m) }.foregroundStyle(Theme.subtle)
+        }
+    }
+    private func row(_ n: BookNote) -> some View {
+        HStack(spacing: 4) {
+            Button { read(n) } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Capsule().fill(Color(hex: n.color)).frame(width: 4)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(n.chapterLabel ?? "").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).lineLimit(1)
+                        if !n.title.isEmpty { Text(n.title).font(.subheadline.weight(.semibold)).lineLimit(1) }
+                        Text(n.text).font(.subheadline).lineLimit(3)
+                        if !n.body.isEmpty { Text(n.body).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3) }
+                        if !n.tags.isEmpty { Text(n.tags.map { "#" + $0 }.joined(separator: " ")).font(.caption2).foregroundStyle(Theme.subtle).lineLimit(1) }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading).panelRow()
+            }
+            .buttonStyle(.plain)
+            VStack(spacing: 0) {
+                ReaderIcon(name: "square.and.pencil", label: "Edit note") { edit(n) }
+                ReaderIcon(name: "trash", label: "Remove highlight") { remove(n) }
+            }
+            .foregroundStyle(Theme.subtle)
+        }
+    }
+}
+
+/// The desktop's editor for a highlight.
+private struct NoteEditor: View {
+    @State var note: BookNote
+    var book: String
+    var title: String
+    @State private var tags = ""
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    Text(note.text).font(.system(.body, design: .serif)).lineLimit(8)
+                        .padding(.horizontal, 6).padding(.vertical, 3).background(Color(hex: note.color).opacity(note.density / 100), in: .rect(cornerRadius: 4))
+                        .padding(.leading, 12).overlay(alignment: .leading) { Capsule().fill(Color(hex: note.color)).frame(width: 3) }
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Title (optional)", text: $note.title).font(.title3.weight(.medium))
+                        Divider()
+                        TextField("Write your note here", text: $note.body, axis: .vertical).lineLimit(5...14)
+                    }
+                    .padding(14).background(Theme.elevated.opacity(0.6), in: .rect(cornerRadius: Theme.radius(14)))
+                    SettingGroup(title: "Ink color") {
+                        Wrap(spacing: 8) {
+                            ForEach(BookNote.inks, id: \.self) { c in
+                                Button { note.color = c } label: { Circle().fill(Color(hex: c)).frame(width: 32, height: 32).padding(4).overlay { Circle().stroke(note.color == c ? Theme.ink : .clear, lineWidth: 2) } }
+                                    .buttonStyle(.plain).accessibilityLabel("Color \(c)").accessibilityAddTraits(note.color == c ? .isSelected : [])
                             }
-                            .multilineTextAlignment(.leading).panelRow()
                         }
-                        .buttonStyle(.plain)
-                        ReaderIcon(name: "trash", label: "Remove bookmark") { BookShelf.shared.unmark(m) }.foregroundStyle(Theme.subtle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    RangeRow(title: "Ink density", symbol: "highlighter", value: $note.density, range: 20...90, step: 5, show: { "\(Int($0))%" })
+                    SettingGroup(title: "Tags") {
+                        TextField("study, character, quote", text: $tags).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .padding(12).background(Theme.elevated.opacity(0.6), in: .rect(cornerRadius: Theme.radius(12)))
+                    }
+                    SwitchRow(title: "Reference", note: "Marks every place in the book with these words.", isOn: $note.reference)
+                    Button("Delete highlight", systemImage: "trash", role: .destructive) { BookNotes.shared.remove(note, from: book); dismiss() }.frame(minHeight: 44)
+                    Text(title).font(.caption).foregroundStyle(Theme.subtle)
+                }
+                .padding(20).frame(maxWidth: 640).frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively).foregroundStyle(Theme.ink)
+            .navigationTitle(note.reference ? "Reference" : "Annotation").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        note.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        BookNotes.shared.put(note, in: book)
+                        dismiss()
                     }
                 }
             }
         }
+        .tint(Theme.accent)
+        .onAppear { tags = note.tags.joined(separator: ", ") }
     }
 }
 
@@ -667,8 +850,34 @@ final class PageRemote {
     func turn(_ by: Int) -> Bool { web.map { page?.turn($0, by) ?? false } ?? false }
 }
 
+/// Marked words: a paragraph of the page, and the part of it.
+struct PagePick: Equatable {
+    var text: String
+    var turn: Int
+    var start: Int
+    var end: Int
+    static func read(_ r: Any?) -> [PagePick] {
+        (r as? [[Any]] ?? []).compactMap { a in
+            guard a.count == 4, let t = a[0] as? String else { return nil }
+            let n = a[1...].compactMap { ($0 as? NSNumber)?.intValue }
+            return n.count == 3 ? PagePick(text: t, turn: n[0], start: n[1], end: n[2]) : nil
+        }
+    }
+}
+
+/// Adds the two actions to the menu that appears over marked words.
+private final class PageWebView: WKWebView {
+    var pick: ((Bool) -> Void)?
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        let mark = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in self?.pick?(false) }
+        let write = UIAction(title: "Add note", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.pick?(true) }
+        builder.insertSibling(UIMenu(options: .displayInline, children: [mark, write]), beforeMenu: .standardEdit)
+    }
+}
+
 /// One chapter. The book's own scripts never run, and it cannot open web pages inside the reader.
-fileprivate struct BookPage: UIViewRepresentable {
+struct BookPage: UIViewRepresentable {
     var content: BookContent
     var root: URL?
     var prefs: BookPrefs
@@ -681,12 +890,16 @@ fileprivate struct BookPage: UIViewRepresentable {
     var startAt: PassageKey?
     /// Read aloud, or marked by the line tracker.
     var marked: PassageKey?
+    var painted: [PaintedPassage] = []
     var remote: PageRemote
     var moved: (Double) -> Void
     var tapped: ((text: String, turn: Int)?, Double) -> Void
     var jump: (URL) -> Bool
+    /// Marked words, and whether a note is to be written about them.
+    var picked: ([PagePick], Bool) -> Void = { _, _ in }
+    var noteTapped: (String) -> Void = { _ in }
 
-    fileprivate static let script = """
+    static let script = """
     window.harbor=(function(){
     var sel='p,h1,h2,h3,h4,h5,h6,li,blockquote,dt,dd,td,figcaption,pre,div,section,article',memo=null;
     var n=function(s){return s.replace(/\\u00ad/g,'').replace(/\\s+/g,' ').trim()};
@@ -694,8 +907,21 @@ fileprivate struct BookPage: UIViewRepresentable {
     var t=n(q[i].textContent);if(!t)continue;var k='_'+t;seen[k]=(seen[k]||0)+1;memo.push({e:q[i],t:t,k:seen[k]-1})}}return memo};
     var find=function(t,k){var a=all(),last=null;for(var i=0;i<a.length;i++)if(a[i].t===t){last=a[i];if(a[i].k===k)return last.e}
     if(last)return last.e;for(i=0;i<a.length;i++)if(a[i].t.indexOf(t)>=0||(a[i].t.length>20&&t.indexOf(a[i].t)>=0))return a[i].e;return null};
+    var held=[];
+    // The place in the page of every letter of the paragraph's plain text.
+    var map=function(e){var w=document.createTreeWalker(e,4),p=[],gap=true,x;while(x=w.nextNode()){var d=x.data;for(var i=0;i<d.length;i++){if(d[i]==='\\u00ad')continue;
+    if(/\\s/.test(d[i])){if(!gap){p.push([x,i]);gap=true}}else{p.push([x,i]);gap=false}}}if(gap&&p.length)p.pop();return p};
     var give=function(x){return x?[x.t,x.k]:null};
     return{find:find,
+    pick:function(){var s=getSelection();if(!s||s.isCollapsed||!s.rangeCount)return null;var r=s.getRangeAt(0),o=[],a=all();
+    for(var i=0;i<a.length;i++){if(!r.intersectsNode(a[i].e))continue;var p=map(a[i].e),b=-1,z=-1;
+    for(var j=0;j<p.length;j++)if(r.comparePoint(p[j][0],p[j][1])===0&&r.comparePoint(p[j][0],p[j][1]+1)===0){if(b<0)b=j;z=j+1}
+    if(b>=0)o.push([a[i].t,a[i].k,b,z])}s.removeAllRanges();return o.length?o:null},
+    paint:function(l){held=[];if(!window.CSS||!CSS.highlights)return -1;CSS.highlights.clear();for(var i=0;i<l.length;i++){var e=find(l[i][1],l[i][2]);if(!e)continue;
+    var p=map(e),base=Math.max(0,n(e.textContent).indexOf(l[i][1])),b=base+l[i][3],z=Math.min(base+l[i][4],p.length);if(b>=z)continue;
+    var r=document.createRange();r.setStart(p[b][0],p[b][1]);r.setEnd(p[z-1][0],p[z-1][1]+1);held.push([l[i][0],r]);
+    var h=CSS.highlights.get(l[i][5]);if(h)h.add(r);else CSS.highlights.set(l[i][5],new Highlight(r))}return held.length},
+    note:function(x,y){for(var i=held.length-1;i>=0;i--){var q=held[i][1].getClientRects();for(var j=0;j<q.length;j++)if(x>=q[j].left&&x<=q[j].right&&y>=q[j].top&&y<=q[j].bottom)return held[i][0]}return null},
     top:function(y,w){var a=all();for(var i=0;i<a.length;i++){var r=a[i].e.getBoundingClientRect();if(r.bottom>y+4&&r.right>0&&r.left<w&&r.height>0)return give(a[i])}return null},
     at:function(x,y){var e=document.elementFromPoint(x,y);if(!e)return null;if(e.closest('a[href]'))return 'link';var a=all();for(var i=0;i<a.length;i++)if(a[i].e.contains(e))return give(a[i]);return null},
     mark:function(t,k){var o=document.querySelector('.harbor-now');if(o)o.classList.remove('harbor-now');if(t===null)return null;var h=find(t,k);if(h)h.classList.add('harbor-now');return this.box(t,k)},
@@ -720,6 +946,28 @@ fileprivate struct BookPage: UIViewRepresentable {
                 UIView.animate(withDuration: 0.15) { w.alpha = 1 }
                 if let k = self.page.startAt, self.page.marked == nil { self.show(w, k, animated: false) }
                 self.mark(w)
+                self.paint(w)
+            }
+        }
+        func paint(_ w: WKWebView) {
+            guard ready else { return }
+            let kinds = Set(page.painted.map { Self.ink($0) })
+            put(w, "harbor-notes", kinds.map { "::highlight(\($0.name)){background-color:\($0.css)}" }.sorted().joined())
+            let list = page.painted.map { [$0.note, $0.key.text, $0.key.turn, $0.start, $0.end, Self.ink($0).name] as [Any] }
+            guard let d = try? JSONSerialization.data(withJSONObject: list), let json = String(data: d, encoding: .utf8) else { return }
+            w.evaluateJavaScript("harbor.paint(\(json))") { _, _ in }
+        }
+        private struct Ink: Hashable { var name: String; var css: String }
+        private static func ink(_ p: PaintedPassage) -> Ink {
+            let hex = p.color.dropFirst(), density = Int(min(100, max(0, p.density)))
+            // The colour comes from the account and goes into the page's style.
+            let safe = hex.count == 6 && hex.allSatisfy(\.isHexDigit) ? String(hex) : "f2c867", n = Int(safe, radix: 16) ?? 0
+            return Ink(name: "hb-\(safe)-\(density)", css: "rgba(\(n >> 16 & 255),\(n >> 8 & 255),\(n & 255),\(Double(density) / 100))")
+        }
+        func pick(_ w: WKWebView, writes: Bool) {
+            w.evaluateJavaScript("harbor.pick()") { [weak self] r, _ in
+                let parts = PagePick.read(r)
+                if !parts.isEmpty { self?.page.picked(parts, writes) }
             }
         }
         /// New sizes are laid out a moment after the style changed.
@@ -846,8 +1094,11 @@ fileprivate struct BookPage: UIViewRepresentable {
         @objc func tap(_ g: UITapGestureRecognizer) {
             guard ready, let w = g.view as? WKWebView else { return }
             let p = g.location(in: w)
-            w.evaluateJavaScript("harbor.at(\(p.x),\(p.y))") { [weak self] r, _ in
-                guard let self, r as? String != "link" else { return }
+            w.evaluateJavaScript("[harbor.note(\(p.x),\(p.y)),harbor.at(\(p.x),\(p.y))]") { [weak self] both, _ in
+                guard let self, let both = both as? [Any], both.count == 2 else { return }
+                if let id = both[0] as? String { return self.page.noteTapped(id) }
+                let r = both[1]
+                guard r as? String != "link" else { return }
                 self.page.tapped(Self.hit(r).map { (text: $0.0, turn: $0.1) }, p.x / max(1, w.bounds.width))
             }
         }
@@ -879,7 +1130,8 @@ fileprivate struct BookPage: UIViewRepresentable {
         c.defaultWebpagePreferences.allowsContentJavaScript = false
         c.defaultWebpagePreferences.preferredContentMode = .mobile
         c.websiteDataStore = .nonPersistent()
-        let w = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: c)
+        let w = PageWebView(frame: CGRect(origin: .zero, size: size), configuration: c)
+        w.pick = { [weak w, weak page = context.coordinator] writes in if let w { page?.pick(w, writes: writes) } }
         w.isOpaque = false
         w.backgroundColor = .clear
         w.scrollView.backgroundColor = .clear
@@ -908,5 +1160,6 @@ fileprivate struct BookPage: UIViewRepresentable {
         context.coordinator.page = self
         if old.prefs != prefs || old.size != size || old.isRightToLeft != isRightToLeft { context.coordinator.restyle(w) }
         else if old.marked != marked { context.coordinator.mark(w) }
+        if old.painted != painted { context.coordinator.paint(w) }
     }
 }

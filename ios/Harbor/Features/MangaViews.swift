@@ -221,10 +221,15 @@ struct MangaCard: View {
 }
 
 /// Favorites, everything that was read, and comics on this device.
-private struct MangaLibraryView: View {
-    enum Part: String, CaseIterable { case favorites = "Favorites", history = "History", device = "On this device" }
+struct MangaLibraryView: View {
+    enum Part: String, CaseIterable { case favorites = "Favorites", lists = "Lists", marks = "Bookmarks", history = "History", device = "On this device" }
+    /// A bookmark, and the title it is in.
+    private struct Place: Hashable, Identifiable { var ref: MangaRef; var mark: MangaMark; var id: String { mark.id } }
+    @State private var lists = MangaLists.shared
+    @State private var place: Place?
+    @State private var list: String?
     @State private var shelf = MangaShelf.shared
-    @State private var part = Part.favorites
+    @State var part = Part.favorites
     @State private var files: [URL] = []
     @State private var importing = false
     @State private var shown: MangaRef?
@@ -238,7 +243,10 @@ private struct MangaLibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Picker("Show", selection: $part) { ForEach(Part.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).padding(.horizontal)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) { ForEach(Part.allCases, id: \.self) { p in Chip(title: p.rawValue, on: part == p) { part = p } } }.padding(.horizontal)
+                }
+                .scrollIndicators(.hidden)
                 if part == .device {
                     if files.isEmpty { EmptyNote(text: "CBZ files you import are kept here.").padding(.horizontal) }
                     CoverGrid(items: files) { f, w in
@@ -246,6 +254,24 @@ private struct MangaLibraryView: View {
                             .contextMenu { Button("Delete the file", systemImage: "trash", role: .destructive) { try? FileManager.default.removeItem(at: f); refresh() } }
                     }
                     Button("Import CBZ files", systemImage: "square.and.arrow.down") { importing = true }.buttonStyle(PillButton()).frame(maxWidth: .infinity)
+                } else if part == .marks {
+                    let marks = shelf.allMarks
+                    if marks.isEmpty { EmptyNote(text: "Pages you bookmark in the reader will appear here.").padding(.horizontal) }
+                    LazyVStack(spacing: 10) {
+                        ForEach(marks) { m in
+                            let ref = MangaRef(id: m.mangaId, home: m.sourceId, title: m.title, cover: m.cover)
+                            MangaMarkRow(mark: m, showsTitle: true) { place = ref.map { Place(ref: $0, mark: m) } }.opacity(ref == nil ? 0.5 : 1)
+                        }
+                    }
+                    .padding(.horizontal)
+                } else if part == .lists {
+                    if lists.lists.isEmpty { EmptyNote(text: "Collect titles in lists of your own.").padding(.horizontal) }
+                    LazyVStack(spacing: 10) {
+                        ForEach(lists.sorted) { l in Button { list = l.id } label: { MangaListRow(list: l) }.buttonStyle(.plain) }
+                    }
+                    .padding(.horizontal)
+                    Button("New list", systemImage: "plus") { NameQuestion.shared.ask("New list", "") { lists.create($0) } }
+                        .buttonStyle(PillButton()).frame(maxWidth: .infinity).disabled(lists.lists.count >= MangaLists.most)
                 } else {
                     let items = items
                     if items.isEmpty { EmptyNote(text: part == .favorites ? "Titles you give a heart will appear here." : "What you read will appear here.").padding(.horizontal) }
@@ -262,6 +288,8 @@ private struct MangaLibraryView: View {
         }
         .backdrop()
         .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $place) { MangaView(source: $0.ref.source, manga: $0.ref.manga, mark: $0.mark) }
+        .navigationDestination(item: $list) { MangaListView(id: $0) }
         .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
         .fullScreenCover(item: $file) { ComicFileView(file: $0) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "cbz") ?? .zip, .zip], allowsMultipleSelection: true) {
@@ -269,10 +297,74 @@ private struct MangaLibraryView: View {
         }
         .onAppear {
             refresh()
-            if shelf.favorites.isEmpty { part = files.isEmpty ? part : .device }
+            if shelf.favorites.isEmpty, part == .favorites { part = files.isEmpty ? part : .device }
         }
     }
     private func refresh() { files = Files.list("Comics", extensions: ["cbz", "zip"]) }
+}
+
+private struct MangaListRow: View {
+    var list: MangaList
+    var body: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: -22) {
+                ForEach(list.items.prefix(3)) { i in
+                    RemoteImage(i.poster, side: 66, placeholder: "book.pages").frame(width: 44, height: 62).background(Theme.elevated)
+                        .clipShape(.rect(cornerRadius: Theme.radius(6))).overlay { RoundedRectangle(cornerRadius: Theme.radius(6)).stroke(Theme.edge) }
+                }
+                if list.items.isEmpty { Image(systemName: "square.stack").font(.title2).foregroundStyle(Theme.muted).frame(width: 44, height: 62) }
+            }
+            .frame(width: 90, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(list.name).font(.headline).lineLimit(1)
+                if let d = list.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(Theme.muted).lineLimit(2) }
+                Text(list.items.count == 1 ? "1 title" : "\(list.items.count) titles").font(.caption).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Theme.subtle)
+        }
+        .padding(12).background(Theme.elevated.opacity(0.6), in: .rect(cornerRadius: Theme.radius(14))).contentShape(.rect)
+    }
+}
+
+private struct MangaListView: View {
+    var id: String
+    @State private var lists = MangaLists.shared
+    @State private var shown: MangaRef?
+    /// The desktop's lists do not say where a title comes from, so it is looked for in all sources.
+    @State private var wanted: MangaCollections.Query?
+    @Environment(\.dismiss) private var dismiss
+    private var list: MangaList? { lists.lists.first { $0.id == id } }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let d = list?.description, !d.isEmpty { Text(d).foregroundStyle(Theme.muted).padding(.horizontal) }
+                if list?.items.isEmpty != false { EmptyNote(text: "Open a title and choose Add to list.").padding(.horizontal) }
+                CoverGrid(items: list?.items ?? []) { i, w in
+                    let ref = MangaRef(id: i.id, home: lists.home(of: i.id), title: i.name, cover: i.poster)
+                    Button { if let ref { shown = ref } else { wanted = .init(text: i.name) } } label: {
+                        if let ref { MangaCard(ref: ref, width: w) }
+                        else { CoverCard(item: ReadingTitle(id: i.id, title: i.name, cover: i.poster.flatMap(URL.init(string:))), width: w, isBook: false) }
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { if let list { Button("Remove from list", systemImage: "minus.circle", role: .destructive) { lists.remove(i.id, from: list) } } }
+                }
+            }
+            .padding(.vertical)
+        }
+        .backdrop()
+        .navigationTitle(list?.name ?? "").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let list {
+                Menu("List", systemImage: "ellipsis.circle") {
+                    Button("Rename", systemImage: "pencil") { NameQuestion.shared.ask("Rename list", list.name) { lists.rename(list, $0) } }
+                    Button("Delete list", systemImage: "trash", role: .destructive) { dismiss(); lists.delete(list) }
+                }
+            }
+        }
+        .navigationDestination(item: $shown) { MangaView(source: $0.source, manga: $0.manga) }
+        .navigationDestination(item: $wanted) { MangaSearchView(sources: MangaSource.all, query: $0.text) }
+    }
 }
 
 private struct MangaCollections: View {
@@ -345,7 +437,10 @@ struct MangaSearchView: View {
 struct MangaView: View {
     var source: MangaSource
     @State var manga: Manga
+    /// Opens the reader at this bookmark.
+    @State var mark: MangaMark?
     @State private var shelf = MangaShelf.shared
+    @State private var lists = MangaLists.shared
     @State private var chapters: [MangaChapter] = []
     @State private var isLoading = true
     @State private var error: String?
@@ -414,11 +509,13 @@ struct MangaView: View {
                         }, turned: { i, p, total in
                             MangaShelf.shared.record(manga, order[i], page: p, of: total)
                             if case .server(let s, _, _, _) = source, let id = order[i].serverId { Task { await s.report(id, page: p, read: p >= total - 1) } }
-                        })
+                        }, marks: .init(list: { MangaShelf.shared.marks(of: manga.id) }, add: { i, p, total in MangaShelf.shared.mark(manga, order[i], page: p, of: total) }))
         }
         .task {
             if let full = try? await source.detail(manga) { manga = full }
             await load()
+            if let m = mark, let c = chapters.first(where: { $0.id == m.chapterId }) { open = Opening(chapter: c, page: m.page - 1, isPrivate: false) }
+            mark = nil
         }
         .task {
             guard similar.isEmpty, let list = try? await source.browse(search: "", page: 1).items else { return }
@@ -453,6 +550,20 @@ struct MangaView: View {
                         .foregroundStyle(Theme.ink).accessibilityLabel("More")
                 }
             }
+            Menu {
+                ForEach(lists.sorted) { l in
+                    Button { lists.toggle(manga, in: l) } label: { Label(l.name, systemImage: lists.holds(l, manga.id) ? "checkmark" : "square.stack") }
+                }
+                Divider()
+                Button("New list", systemImage: "plus") {
+                    NameQuestion.shared.ask("New list", "") { if let l = lists.create($0) { lists.toggle(manga, in: l) } }
+                }
+                .disabled(lists.lists.count >= MangaLists.most)
+            } label: {
+                let count = lists.lists.filter { lists.holds($0, manga.id) }.count
+                Label(count == 0 ? "Add to list" : count == 1 ? "In 1 list" : "In \(count) lists", systemImage: "text.badge.plus").font(.subheadline.weight(.medium)).frame(minHeight: 40).contentShape(.rect)
+            }
+            .foregroundStyle(Theme.ink)
             if let place {
                 Text(place.completed == true ? "\(place.chapterLabel) · Read" : "\(place.chapterLabel) · page \(place.page) of \(place.totalPages)").font(.caption).foregroundStyle(Theme.accent)
             }

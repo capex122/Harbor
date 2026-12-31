@@ -12,8 +12,18 @@ import UIKit
 final class HarborSync {
     static let shared = HarborSync()
 
-    enum Section: String, Codable, CaseIterable { case watchstate, manga, mangafav, ebooks, ebookreader, ebookextensions }
-    struct Profile: Codable, Hashable, Identifiable { var id: String; var name: String; var isPrimary: Bool; var isLinked: Bool }
+    enum Section: String, Codable, CaseIterable { case watchstate, manga, mangafav, mangalists, ebooks, ebookreader, ebookextensions, annotations, music }
+    struct Kid: Codable, Hashable { var age: Int; var curfewMinutes: Int? }
+    struct Profile: Codable, Hashable, Identifiable {
+        var id: String; var name: String; var isPrimary: Bool; var isLinked: Bool
+        /// "/avatars/<id>.webp" or "/kids/avatars/kid-<n>.webp", which this app has too.
+        var avatar: String?
+        var color: String?
+        var kid: Kid?
+        /// Sections of the app that are hidden from this profile.
+        var lockedTabs: [String: Bool]?
+        func hides(_ tab: String) -> Bool { lockedTabs?[tab] == true }
+    }
     struct Edit: Codable { var section: Section; var key: String; var value: Data?; var at: Double }
     private struct State: Codable {
         var profiles: [Profile] = []
@@ -21,6 +31,8 @@ final class HarborSync {
         var rev = 0
         var revs: [String: Int] = [:]
         var edits: [Edit] = []
+        /// Changes of the other profiles that could not be sent before the user switched.
+        var parked: [String: [Edit]]?
     }
 
     private var state: State
@@ -40,7 +52,11 @@ final class HarborSync {
     @ObservationIgnored private var triedStremio = false
     private static let file = "harbor-sync.json"
 
-    init() { state = Files.load(State.self, Self.file) ?? State() }
+    init() {
+        state = Files.load(State.self, Self.file) ?? State()
+        // An older version did not keep the profiles as the server has them, nor the documents this one knows.
+        if state.profile != nil, state.revs[Self.rosterKey] == nil { state.rev = 0 }
+    }
     private func save() { Files.save(state, Self.file) }
 
     // MARK: Changes on this phone
@@ -71,9 +87,35 @@ final class HarborSync {
             p["cover"] = Self.portableImage(p["cover"])
             put(.manga, key, ["p": p, "r": Array(shelf.read[key] ?? []).sorted()])
         case .mangafav:
+            if key.hasPrefix("b:") {
+                guard var b = MangaShelf.shared.marks[String(key.dropFirst(2))].map(Self.object) else { return put(s, key, nil) }
+                b["cover"] = Self.portableImage(b["cover"])
+                return put(s, key, ["b": b])
+            }
             guard var f = MangaShelf.shared.favorites[String(key.dropFirst(2))].map(Self.object) else { return put(s, key, nil) }
             f["cover"] = Self.portableImage(f["cover"])
             put(s, key, ["f": f])
+        case .mangalists:
+            guard let l = MangaLists.shared.lists.first(where: { $0.id == key }) else { return put(s, key, nil) }
+            var o = Self.object(l)
+            o["items"] = l.items.map { i in var x = Self.object(i); x["poster"] = Self.portableImage(i.poster); return x }
+            o["removed"] = Array(MangaLists.shared.taken[key] ?? [])
+            put(s, key, o)
+        case .annotations:
+            guard let cut = key.lastIndex(of: "/") else { return }
+            let book = String(key[..<cut]), id = String(key[key.index(after: cut)...])
+            guard Self.isShareable(book: book) else { return }
+            guard let n = BookNotes.shared.notes[book]?.first(where: { $0.id == id }) else { return put(s, key, nil) }
+            guard Self.isPublic(n.chapterId) else { return }
+            put(s, key, Self.object(n))
+        case .music:
+            let shelf = MusicShelf.shared
+            if key == "history" { put(s, key, ["history": shelf.history.compactMap(\.shared)]) }
+            else if key.hasPrefix("like:") { put(s, key, shelf.likes.first { "like:" + $0.id == key }?.shared.map { ["like": $0] }) }
+            else {
+                guard let l = shelf.lists.first(where: { "list:" + $0.id == key }) else { return put(s, key, nil) }
+                put(s, key, ["name": l.name, "tracks": l.tracks.compactMap(\.shared), "removed": Array(shelf.taken[l.id] ?? [])])
+            }
         case .ebooks:
             let id = String(key.dropFirst(2)), shelf = BookShelf.shared
             guard Self.isShareable(book: id), let parts = Book.parts(id) else { return }
@@ -157,23 +199,38 @@ final class HarborSync {
     // MARK: Exchange
 
     func choose(_ p: Profile) async {
-        guard p.id != state.profile, !isSyncing else { return }
-        await sync(force: true)
+        guard p.id != state.profile else { return }
+        while isSyncing { try? await Task.sleep(for: .milliseconds(50)) }
+        if !state.edits.isEmpty {
+            // What cannot be sent in a few seconds waits until this profile is used again.
+            let last = Task { await sync(force: true) }
+            let limit = Task { try await Task.sleep(for: .seconds(5)); last.cancel() }
+            await last.value
+            limit.cancel()
+        }
+        guard p.id != state.profile, state.profiles.contains(where: { $0.id == p.id }) else { return }
+        timer?.cancel()
+        timer = nil
+        restoring?.cancel()
+        Narrator.shared.stop()
+        MusicPlayer.shared.stop()
+        if let old = state.profile { state.parked = (state.parked ?? [:]).merging([old: state.edits]) { $1 } }
+        state.edits = state.parked?.removeValue(forKey: p.id) ?? []
         claim(p.id)
         state.profile = p.id
         state.rev = 0
-        state.revs = [:]
-        state.edits = []
         docs = [:]
         triedStremio = false
+        lastSync = nil
+        error = nil
         save()
-        await sync(force: true)
     }
 
     func reset() {
         timer?.cancel()
         timer = nil
         restoring?.cancel()
+        ProfileLock.forget(state.profiles.map(\.id))
         for k in state.revs.keys { try? FileManager.default.removeItem(at: Self.docFile(k)) }
         state = State()
         docs = [:]
@@ -198,6 +255,7 @@ final class HarborSync {
             try await pull()
             try await push()
             lastSync = Date()
+            await AddonStore.shared.start()
             await restoreStremio()
         } catch { self.error = error.localizedDescription }
     }
@@ -216,7 +274,15 @@ final class HarborSync {
     private var isPrimary: Bool { profile?.isPrimary == true }
     /// Only the first profile carries what the desktop keeps once for the whole device.
     private var sections: [Section] { Section.allCases.filter { isPrimary || ($0 != .ebooks && $0 != .ebookextensions) } }
-    private func key(_ s: Section) -> String { "\(state.profile ?? ""):\(s.rawValue)" }
+    /// Linked profiles share their lists, which the first of them keeps (src/lib/layout-sync/owner.ts).
+    static func owner(_ id: String, in all: [Profile]) -> String {
+        guard all.first(where: { $0.id == id })?.isLinked == true else { return id }
+        return (all.first { $0.isLinked && $0.isPrimary } ?? all.first(where: \.isLinked))?.id ?? id
+    }
+    private func key(_ s: Section) -> String {
+        let id = state.profile ?? ""
+        return "\(s == .mangalists ? Self.owner(id, in: state.profiles) : id):\(s.rawValue)"
+    }
 
     private func pull() async throws {
         let o = try await HarborAccount.shared.call("GET", "/sync/v1/state" + (state.rev > 0 ? "?since=\(state.rev)" : ""))
@@ -226,13 +292,17 @@ final class HarborSync {
         var isNew = false
         for d in list { if let k = d["key"] as? String, let r = d["rev"] as? Int { fresh[k] = (r, d["value"]) } }
 
-        if let roster = (fresh["account:profiles"]?.value as? [String: Any])?["profiles"] as? [[String: Any]] {
+        if let f = fresh[Self.rosterKey], let value = f.value as? [String: Any], let roster = value["profiles"] as? [[String: Any]] {
+            store(Self.rosterKey, value, f.rev)
             state.profiles = Self.roster(roster)
             if profile == nil {
+                // The profile was deleted on another device.
+                let wasDeleted = state.profile != nil
                 state.profile = (state.profiles.first(where: \.isPrimary) ?? state.profiles.first)?.id
                 state.edits = []
                 if let id = state.profile { isNew = claim(id) }
-            }
+                if wasDeleted { ProfileGate.shared.require() }
+            } else if let id = state.profile { claimLists(id) }
         }
         guard state.profile != nil else { throw HarborAccount.Refused(status: 0, code: "", message: "This account has no profiles yet. Open Harbor on your computer once and sign in there.") }
 
@@ -249,18 +319,28 @@ final class HarborSync {
         if isNew { offerLocal() }
     }
 
-    private static let slot = "harbor.sync.slot"
+    static let slot = "harbor.sync.slot"
     /// Makes the data on this phone that of the given profile. True if it belonged to nobody yet.
     @discardableResult private func claim(_ id: String) -> Bool {
         let was = UserDefaults.standard.string(forKey: Self.slot)
         UserDefaults.standard.set(id, forKey: Self.slot)
+        claimLists(id)
         guard let was else { return true }
         if was != id {
             Library.shared.swap(from: was, to: id)
             MangaShelf.shared.swap(from: was, to: id)
             BookShelf.shared.swap(from: was, to: id)
+            BookNotes.shared.swap(from: was, to: id)
+            MusicShelf.shared.swap(from: was, to: id)
+            AddonStore.shared.swap(from: was, to: id)
+            StremioAccount.shared.swap(from: was, to: id)
         }
         return false
+    }
+    private func claimLists(_ id: String) {
+        let d = UserDefaults.standard, slot = "harbor.sync.lists", owner = Self.owner(id, in: state.profiles)
+        if let was = d.string(forKey: slot), was != owner { MangaLists.shared.swap(from: was, to: owner) }
+        d.set(owner, forKey: slot)
     }
     /// What was collected on this phone before the user signed in. The account's own records are never replaced.
     private func offerLocal() {
@@ -270,6 +350,12 @@ final class HarborSync {
         for id in BookShelf.shared.saved.keys where books["0:" + id] == nil { edited(.ebooks, "0:" + id) }
         for id in BookShelf.shared.favorites.keys where books["1:" + id] == nil { edited(.ebooks, "1:" + id) }
         for id in BookShelf.shared.places.keys { edited(.ebookreader, id) }
+        let songs = Self.items(document(.music) ?? [:]), lists = Self.items(document(.mangalists) ?? [:])
+        for id in MangaShelf.shared.marks.keys where loved["b:" + id] == nil { edited(.mangafav, "b:" + id) }
+        for l in MangaLists.shared.lists where lists[l.id] == nil { edited(.mangalists, l.id) }
+        for (book, notes) in BookNotes.shared.notes { for n in notes { edited(.annotations, book + "/" + n.id) } }
+        for t in MusicShelf.shared.likes where songs["like:" + t.id] == nil { edited(.music, "like:" + t.id) }
+        for l in MusicShelf.shared.lists where songs["list:" + l.id] == nil { edited(.music, "list:" + l.id) }
         for r in SourceStore.shared.records { source(r) }
         // A Stremio account carries these to the desktop already.
         guard !StremioAccount.shared.isSignedIn, let watch = document(.watchstate) else { return }
@@ -329,16 +415,16 @@ final class HarborSync {
     // MARK: Documents
 
     private static func docFile(_ key: String) -> URL { Files.support.appending(path: "sync-\(SourceStore.hash(key).prefix(24)).json") }
-    private func document(_ s: Section) -> [String: Any]? {
-        let k = key(s)
+    private func document(_ s: Section) -> [String: Any]? { document(key(s)) }
+    private func document(_ k: String) -> [String: Any]? {
         if let d = docs[k] { return d }
         guard state.revs[k] != nil, let d = try? Data(contentsOf: Self.docFile(k)),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
         docs[k] = o
         return o
     }
-    private func store(_ s: Section, _ value: [String: Any], _ rev: Int) {
-        let k = key(s)
+    private func store(_ s: Section, _ value: [String: Any], _ rev: Int) { store(key(s), value, rev) }
+    private func store(_ k: String, _ value: [String: Any], _ rev: Int) {
         docs[k] = value
         if let d = try? JSONSerialization.data(withJSONObject: value) {
             try? d.write(to: Self.docFile(k), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -365,6 +451,38 @@ final class HarborSync {
             }
             let gone = Self.removed(value, old).filter { $0.hasPrefix("f:") && !mine.contains($0) }.map { String($0.dropFirst(2)) }
             MangaShelf.shared.adopt(favorites: list, removed: Set(gone))
+            let marks = now.filter { $0.key.hasPrefix("b:") && !mine.contains($0.key) }.compactMap { _, v -> MangaMark? in
+                guard var b = Self.decode(MangaMark.self, (v as? [String: Any])?["b"]) else { return nil }
+                if let s = MangaID.split(b.mangaId, b.sourceId) {
+                    b.mangaId = s.id
+                    b.sourceId = s.source
+                    if b.chapterId.hasPrefix(s.source + "::") { b.chapterId.removeFirst(s.source.count + 2) }
+                }
+                return b
+            }
+            MangaShelf.shared.adopt(marks: marks, removed: Set(Self.removed(value, old).filter { $0.hasPrefix("b:") && !mine.contains($0) }.map { String($0.dropFirst(2)) }))
+        case .mangalists:
+            let list = Self.items(value).filter { !mine.contains($0.key) }.compactMap { Self.decode(MangaList.self, $0.value) }
+            MangaLists.shared.adopt(list, removed: Self.removed(value, old).subtracting(mine))
+        case .annotations:
+            for (book, g) in Self.items(value) {
+                let rows = (g as? [String: Any])?["rows"] as? [String: Any] ?? [:]
+                let was = (Self.items(old)[book] as? [String: Any])?["rows"] as? [String: Any] ?? [:]
+                let list = rows.filter { !mine.contains(book + "/" + $0.key) }.compactMap { Self.decode(BookNote.self, $0.value) }
+                let gone = value["partial"] as? Bool == true ? [] : Set(was.keys).subtracting(rows.keys).filter { !mine.contains(book + "/" + $0) }
+                BookNotes.shared.adopt(book, list, removed: Set(gone))
+            }
+        case .music:
+            var likes: [Song] = [], lists: [SongList] = [], history: [Song]?
+            for (k, v) in Self.items(value) where !mine.contains(k) {
+                guard let o = v as? [String: Any] else { continue }
+                if k.hasPrefix("like:"), let t = Self.decode(Song.self, o["like"]) { likes.append(t) }
+                if k.hasPrefix("list:"), let name = o["name"] as? String {
+                    lists.append(SongList(id: String(k.dropFirst(5)), name: name, tracks: (o["tracks"] as? [Any] ?? []).compactMap { Self.decode(Song.self, $0) }))
+                }
+                if k == "history" { history = (o["history"] as? [Any] ?? []).compactMap { Self.decode(Song.self, $0) } }
+            }
+            MusicShelf.shared.adopt(likes: likes, lists: lists, history: history, removed: Self.removed(value, old).subtracting(mine))
         case .ebooks:
             for (prefix, adopt) in [("0:", BookShelf.shared.adopt(books:removed:)), ("1:", BookShelf.shared.adopt(favorites:removed:))] {
                 let list = Self.items(value).filter { $0.key.hasPrefix(prefix) && !mine.contains($0.key) }.compactMap { Self.book($0.value) }
@@ -433,6 +551,18 @@ final class HarborSync {
                 group["rows"] = rows
                 all[cut[0]] = group
                 doc["items"] = all
+            } else if s == .annotations {
+                guard let cut = e.key.lastIndex(of: "/") else { continue }
+                let book = String(e.key[..<cut]), id = String(e.key[e.key.index(after: cut)...])
+                var all = items(doc)
+                // A book without notes keeps its group: the desktop takes a missing one for one it does not know yet.
+                guard value != nil || all[book] != nil else { continue }
+                var group = all[book] as? [String: Any] ?? ["kind": book]
+                var rows = group["rows"] as? [String: Any] ?? [:]
+                rows[id] = value.map { (rows[id] as? [String: Any] ?? [:]).merging($0) { $1 } }
+                group["rows"] = rows
+                all[book] = group
+                doc["items"] = all
             } else if s == .manga, e.key.hasPrefix("sources/") {
                 var sources = doc["sources"] as? [String: Any] ?? ["v": 1]
                 var all = items(sources)
@@ -450,11 +580,29 @@ final class HarborSync {
                     value["bookmarks"] = theirs + (value["bookmarks"] as? [[String: Any]] ?? []).filter { !known.contains($0["id"] as? String ?? "") }
                     if let was, newest(was["resume"]) > newest(value["resume"]) { value["resume"] = was["resume"]; value["line"] = was["line"] }
                     all[e.key] = value
-                } else { all[e.key] = value }
+                } else if s == .mangalists || s == .music, let value { all[e.key] = joined(all[e.key] as? [String: Any], value, s == .music ? "tracks" : "items") }
+                else { all[e.key] = value }
                 doc["items"] = all
             }
         }
         return doc
+    }
+    /// A list with what this phone put in and took out; everything else in it stays as the account has it.
+    private static func joined(_ was: [String: Any]?, _ new: [String: Any], _ name: String) -> [String: Any] {
+        var new = new
+        let gone = Set(new.removeValue(forKey: "removed") as? [String] ?? [])
+        if let mine = new["history"] as? [[String: Any]] {
+            let known = Set(mine.compactMap { $0["id"] as? String })
+            let theirs = (was?["history"] as? [[String: Any]] ?? []).filter { !known.contains($0["id"] as? String ?? "") }
+            return (was ?? [:]).merging(["history": Array((mine + theirs).prefix(50))]) { $1 }
+        }
+        guard let mine = new[name] as? [[String: Any]] else { return new }
+        let theirs = was?[name] as? [[String: Any]] ?? []
+        let old = Dictionary(theirs.compactMap { x in (x["id"] as? String).map { ($0, x) } }) { a, _ in a }
+        let known = Set(mine.compactMap { $0["id"] as? String })
+        new[name] = mine.map { x in (old[x["id"] as? String ?? ""] ?? [:]).merging(x) { $1 } }
+            + theirs.filter { let id = $0["id"] as? String ?? ""; return !known.contains(id) && !gone.contains(id) }
+        return (was ?? [:]).merging(new) { $1 }
     }
     /// A record the desktop changed after this edit wins; its fields that this app does not know stay.
     private static func merged(_ was: Any?, _ new: [String: Any]?, at: Double) -> Any? {
@@ -488,6 +636,29 @@ final class HarborSync {
         if newest(was["p"]) <= newest(p) { out["p"] = p }
         out["r"] = known + read.filter { !Set(known).contains($0) }
         return (id, out)
+    }
+
+    // MARK: Profiles
+
+    static let rosterKey = "account:profiles"
+    /// Changes the account's profiles. Needs the server, since every device has to agree on them.
+    func editProfiles(_ change: ([[String: Any]]) -> [[String: Any]]) async throws {
+        while isSyncing { try? await Task.sleep(for: .milliseconds(50)) }
+        guard var doc = document(Self.rosterKey) else { throw HarborAccount.Refused(status: 0, code: "", message: "The profiles are not loaded yet. Sync and try again.") }
+        isSyncing = true
+        defer { isSyncing = false; save() }
+        for _ in 0..<4 {
+            var next = doc
+            next["profiles"] = change(doc["profiles"] as? [[String: Any]] ?? [])
+            let o = try await HarborAccount.shared.call("POST", "/sync/v1/push", ["writes": [["key": Self.rosterKey, "baseRev": state.revs[Self.rosterKey] ?? 0, "value": next] as [String: Any]]])
+            guard let r = (o["results"] as? [[String: Any]])?.first else { throw URLError(.cannotParseResponse) }
+            if r["ok"] as? Bool == true, let rev = r["rev"] as? Int { doc = next; store(Self.rosterKey, doc, rev) }
+            else if let c = r["current"] as? [String: Any], let rev = c["rev"] as? Int, let v = c["value"] as? [String: Any] { doc = v; store(Self.rosterKey, v, rev) }
+            else { break }
+            state.profiles = Self.roster(doc["profiles"] as? [[String: Any]] ?? [])
+            if r["ok"] as? Bool == true { return }
+        }
+        throw HarborAccount.Refused(status: 409, code: "", message: "The profiles could not be saved. Try again.")
     }
 
     // MARK: Sources and Stremio
@@ -539,9 +710,13 @@ final class HarborSync {
     private func restoreStremio() async {
         guard !triedStremio, !StremioAccount.shared.isSignedIn, let id = state.profile else { return }
         triedStremio = true
-        guard let o = try? await HarborAccount.shared.call("POST", "/identity/api/stremio/sessions/read", [:]), o["on"] as? Bool != false,
-              let mine = (o["sessions"] as? [[String: Any]])?.first(where: { $0["profile"] as? String == id }),
-              let key = mine["authKey"] as? String else { return }
+        guard let o = try? await HarborAccount.shared.call("POST", "/identity/api/stremio/sessions/read", [:]), id == state.profile else { return }
+        guard o["on"] as? Bool != false, let mine = (o["sessions"] as? [[String: Any]])?.first(where: { $0["profile"] as? String == id }),
+              let key = mine["authKey"] as? String else {
+            // Without a Stremio account of its own a profile starts with the add-ons of the first one, as on the desktop.
+            if let first = state.profiles.first(where: \.isPrimary)?.id, first != id { AddonStore.shared.borrow(from: first) }
+            return
+        }
         try? await StremioAccount.shared.adopt(session: key)
     }
 
@@ -558,7 +733,10 @@ final class HarborSync {
     static func roster(_ rows: [[String: Any]]) -> [Profile] {
         rows.compactMap { r in
             guard let id = r["syncId"] as? String, r["deletedAt"] == nil || r["deletedAt"] is NSNull else { return nil }
-            return Profile(id: id, name: r["name"] as? String ?? "Profile", isPrimary: r["isPrimary"] as? Bool ?? false, isLinked: r["settingsLinked"] as? Bool ?? true)
+            let kid = (r["kid"] as? [String: Any]).map { Kid(age: ($0["age"] as? NSNumber)?.intValue ?? 7, curfewMinutes: ($0["curfewMinutes"] as? NSNumber)?.intValue) }
+            return Profile(id: id, name: r["name"] as? String ?? "Profile", isPrimary: r["isPrimary"] as? Bool ?? false, isLinked: r["settingsLinked"] as? Bool ?? true,
+                           avatar: r["avatar"] as? String, color: r["color"] as? String, kid: kid,
+                           lockedTabs: (r["lockedTabs"] as? [String: Any])?.compactMapValues { $0 as? Bool })
         }
     }
     static func placeKey(_ id: String, _ v: Video) -> String {
@@ -566,7 +744,7 @@ final class HarborSync {
         return "\(id)|s\(s)e\(e)"
     }
     /// An address the account may hold: no home network, no keys (src/lib/layout-sync/portable-image.ts).
-    static func portableImage(_ v: Any?) -> String? {
+    nonisolated static func portableImage(_ v: Any?) -> String? {
         guard let s = v as? String, s.count <= 600, let u = URLComponents(string: s), u.scheme == "https", u.user == nil, u.password == nil, u.query == nil,
               let h = u.host?.lowercased(), h.range(of: "\\.[a-z]{2,}$", options: .regularExpression) != nil,
               h.range(of: "\\.(local|lan|home|internal)$|ratingposterdb|top-?posters|openposterdb", options: .regularExpression) == nil else { return nil }

@@ -270,6 +270,65 @@ final class BookShelf {
     }
 }
 
+/// EBookAnnotation in src/lib/ebook/reader-state.ts: a highlight, with or without a note.
+struct BookNote: Codable, Hashable, Identifiable, Sendable {
+    /// Characters of a paragraph, counted as JavaScript counts them.
+    struct Range: Codable, Hashable, Sendable { var line: Int; var start: Int; var end: Int }
+    var id: String
+    var chapterId: String
+    var chapterLabel: String?
+    var volumeLabel: String?
+    var ranges: [Range]
+    var text: String
+    var color: String
+    /// Percent.
+    var density: Double
+    var title: String
+    var body: String
+    var tags: [String]
+    /// Marks every place where the words occur.
+    var reference: Bool
+    var createdAt: Double
+
+    static let inks = ["#f2c867", "#efa862", "#e89991", "#d184a5", "#bba4d9", "#9fc8dd", "#8fc9c2", "#b4cfa2"]
+}
+
+@MainActor @Observable
+final class BookNotes {
+    static let shared = BookNotes()
+    /// By book, the newest first.
+    private(set) var notes: [String: [BookNote]] = [:]
+    @ObservationIgnored private let file: String
+    init(file: String = "book-notes.json") {
+        self.file = file
+        notes = Files.load([String: [BookNote]].self, file) ?? [:]
+    }
+    private func save() { Files.save(notes, file) }
+    func swap(from old: String, to new: String) {
+        Files.save(notes, old + "-" + file)
+        notes = Files.load([String: [BookNote]].self, new + "-" + file) ?? [:]
+        save()
+    }
+    /// Adds a note or replaces the one with its id.
+    func put(_ n: BookNote, in book: String) {
+        var list = notes[book] ?? []
+        if let i = list.firstIndex(where: { $0.id == n.id }) { list[i] = n } else { list.insert(n, at: 0) }
+        notes[book] = Array(list.prefix(1000))
+        save()
+        HarborSync.shared.edited(.annotations, book + "/" + n.id)
+    }
+    func remove(_ n: BookNote, from book: String) {
+        notes[book]?.removeAll { $0.id == n.id }
+        save()
+        HarborSync.shared.edited(.annotations, book + "/" + n.id)
+    }
+    func adopt(_ book: String, _ list: [BookNote], removed: Set<String>) {
+        let new = Set(list.map(\.id))
+        notes[book] = ((notes[book] ?? []).filter { !new.contains($0.id) && !removed.contains($0.id) } + list).sorted { $0.createdAt > $1.createdAt }
+        save()
+    }
+}
+
 /// Project Gutenberg through Gutendex, Harbor's built-in book source (src/lib/ebook/gutendex.ts).
 enum Gutendex {
     /// sourceId("gutendex", …) on the desktop.

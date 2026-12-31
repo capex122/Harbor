@@ -18,6 +18,18 @@ final class StremioAccount {
         email = authKey == nil ? nil : (UserDefaults.standard.string(forKey: "stremio.email") ?? "Signed in")
     }
 
+    /// Every profile has its own Stremio account.
+    func swap(from old: String, to new: String) {
+        let d = UserDefaults.standard
+        Keychain.set(authKey, "stremio.authKey." + old)
+        d.set(email, forKey: "stremio.email." + old)
+        authKey = Keychain.get("stremio.authKey." + new)
+        email = authKey == nil ? nil : (d.string(forKey: "stremio.email." + new) ?? "Signed in")
+        Keychain.set(authKey, "stremio.authKey")
+        d.set(email, forKey: "stremio.email")
+        lastSync = .distantPast
+    }
+
     struct Refused: LocalizedError {
         var message: String
         var errorDescription: String? { message }
@@ -48,8 +60,9 @@ final class StremioAccount {
 
     /// A session the user already has through the Harbor account. Stremio is asked whether it is still good.
     func adopt(session key: String) async throws {
+        let slot = UserDefaults.standard.string(forKey: HarborSync.slot)
         guard let user = try await Self.call("getUser", ["authKey": key]) as? [String: Any], user["_id"] is String else { throw URLError(.cannotParseResponse) }
-        guard !isSignedIn else { return }
+        guard !isSignedIn, slot == UserDefaults.standard.string(forKey: HarborSync.slot) else { return }
         authKey = key
         Keychain.set(key, "stremio.authKey")
         email = user["email"] as? String ?? "Signed in"
@@ -71,6 +84,8 @@ final class StremioAccount {
         isSyncing = true
         defer { isSyncing = false }
         let result = try await Self.call("addonCollectionGet", ["authKey": key, "type": "user", "update": false])
+        // Another profile may have been chosen while the answer was on its way.
+        guard key == authKey else { return }
         if let list = (result as? [String: Any])?["addons"],
            let data = try? JSONSerialization.data(withJSONObject: list),
            let addons = try? JSONDecoder().decode(LossyArray<Addon>.self, from: data).values {
@@ -78,6 +93,7 @@ final class StremioAccount {
         }
         let items = try await Self.call("datastoreGet",
             ["authKey": key, "collection": "libraryItem", "ids": [String](), "all": true]) as? [[String: Any]] ?? []
+        guard key == authKey else { return }
         Library.shared.adopt(items.compactMap(Self.entry))
         lastSync = Date()
     }

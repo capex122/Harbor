@@ -72,5 +72,18 @@ photo show home tt0903747 series
 export SIMCTL_CHILD_HARBOR_SCROLL=end
 photo movie-end home tt1160419 movie 15
 photo show-end home tt0903747 series 15
+unset SIMCTL_CHILD_HARBOR_SCROLL
+photo reader-notes more reader movie 14 notes
+photo reader-highlights more reader movie 14 "" notes
+for ms in 450 800 1130; do SIMCTL_CHILD_HARBOR_SPLASH=$ms photo splash-$ms home "" movie 5; done
+# From here on a demo account is signed in, so these come last.
+for screen in picker editor pin; do SIMCTL_CHILD_HARBOR_ACCOUNT=$screen photo profile-$screen home "" movie 8; done
+export SIMCTL_CHILD_HARBOR_ACCOUNT=home
+photo account-more more "" movie 7
+photo account-settings more settings movie 7
+photo account-music more music movie 10
+photo account-manga-lists more manga-library movie 8 lists
+photo account-manga-marks more manga-library movie 8 marks
+photo account-songs more songs movie 8
 rm -f "$out/small.bmp"
 exit 0

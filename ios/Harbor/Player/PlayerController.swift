@@ -89,6 +89,7 @@ final class PlayerController {
     // MARK: Start and stop
 
     func play(_ r: PlayRequest) {
+        guard !ProfileGate.shared.isTimeUp else { return }
         attempts = 0
         start(r)
     }
@@ -339,6 +340,7 @@ final class PlayerController {
                 try? await Task.sleep(for: .seconds(15), tolerance: .seconds(3))
                 guard !Task.isCancelled else { return }
                 self?.saveProgress(final: false)
+                ProfileGate.shared.watched(15)
             }
         }
     }

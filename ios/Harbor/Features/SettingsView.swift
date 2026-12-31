@@ -75,16 +75,22 @@ struct SettingsView: View {
 private struct HarborAccountSection: View {
     @State private var account = HarborAccount.shared
     @State private var sync = HarborSync.shared
+    @State private var gate = ProfileGate.shared
     @State private var signingIn = false
     var body: some View {
         Section {
             if account.isSignedIn {
                 LabeledContent("Signed in", value: account.username ?? "")
-                if sync.profiles.count > 1 {
-                    Picker("Profile", selection: .init(get: { sync.profile }, set: { p in if let p { Task { await sync.choose(p) } } })) {
-                        ForEach(sync.profiles) { Text($0.name).tag(HarborSync.Profile?.some($0)) }
+                if let p = sync.profile {
+                    Button { gate.open() } label: {
+                        HStack(spacing: 12) {
+                            ProfileFace(name: p.name, avatar: p.avatar, color: p.color, size: 34)
+                            Text(p.name).foregroundStyle(Theme.ink)
+                            Spacer()
+                            Text("Switch or edit profiles").font(.subheadline)
+                        }
                     }
-                    .disabled(sync.isSyncing)
+                    Picker("Ask who is watching", selection: $gate.ask) { ForEach(ProfileGate.Ask.allCases, id: \.self) { Text($0.title).tag($0) } }
                 }
                 Button(sync.isSyncing ? "Syncing" : "Sync now") { Task { await sync.sync(force: true) } }.disabled(sync.isSyncing)
                 if let e = sync.error { Text(e).font(.footnote).foregroundStyle(Theme.accent) }
@@ -96,7 +102,7 @@ private struct HarborAccountSection: View {
             }
         } header: { SectionNote { Text("Harbor account") } } footer: { SectionNote {
             if !account.isSignedIn {
-                Text("Syncs with Harbor on your computer: watchlist, watching progress and watched marks, manga and book progress, favorites and sources, and your rating keys.")
+                Text("Syncs with Harbor on your computer: your profiles, watchlist, watching progress and watched marks, manga and book progress, favorites, bookmarks, lists, highlights and sources, liked songs and playlists, and your rating keys.")
             }
         } }
         .sheet(isPresented: $signingIn) { HarborSignInView() }
@@ -129,6 +135,7 @@ private struct HarborSignInView: View {
                                 try await HarborAccount.shared.signIn(username: name.trimmingCharacters(in: .whitespaces), password: password)
                                 dismiss()
                                 await HarborSync.shared.sync(force: true)
+                                if HarborSync.shared.profiles.count > 1 { ProfileGate.shared.open() }
                             } catch { self.error = error.localizedDescription }
                             busy = false
                         }

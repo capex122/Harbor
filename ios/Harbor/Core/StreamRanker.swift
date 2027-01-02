@@ -19,6 +19,10 @@ struct StreamInfo: Hashable {
     var isTheaterRip = false
     var isRemux = false
     var cached = false
+    /// The add-on says that a service would have to download it first.
+    var waits = false
+    /// A message of the add-on, such as an error or a rating, in the place of a source.
+    var isNotice = false
     var size: Int64?
     var seeders: Int?
 
@@ -48,9 +52,12 @@ struct StreamInfo: Hashable {
     private static let rip = rx(#"\b(cam|hdcam|hd[ ._-]cam|camrip|tsrip|telesync|hdts|hd[ ._-]ts|telecine|hdtc|hqcam|scr|screener|dvdscr)\b"#)
     private static let remux = rx(#"\bremux\b"#)
     private static let cachedMark = rx(#"(⚡|\[(rd|tb|ad|pm|dl)\+\]|\bcached\b|\binstant\b)"#)
-    private static let uncachedMark = rx(#"(⏳|\buncached\b|\bnot cached\b|download\])"#)
+    private static let uncachedMark = rx(#"([⏳⬇⏬]|\buncached\b|\bnot (cached|ready)\b|download\])"#)
     private static let sizeRx = rx(#"(\d+(?:[.,]\d+)?)\s?(tb|gb|gib|mb|mib)\b"#)
     private static let seedRx = rx(#"(?:👤|👥|seeders?:?|\bs:)\s?(\d+)"#)
+    private static let noticeMark = rx(#"[ℹ❌⚠🚫⛔❗🛑📢]"#)
+    private static let noticeWords = rx(#"\b(debrid (provider|account|service)|not available|unavailable|disabled|no (streams?|results?|sources?)|filtered|rate.?limit(ed)?|too many requests|expired|expires in|days? left|quota|api.?key|not configured|invalid|unauthori[sz]ed|forbidden|timed? ?out|failed|error|maintenance|ratings?)\b|\b\d+([.,]\d+)?/10\b"#)
+    private static let noticeSure = rx(#"\b(select this stream|retry this title|sync(ing)? (your )?debrid|(debrid )?searches disabled|use a debrid provider)\b"#)
     private static let audioKinds: [(String, NSRegularExpression)] = [
         ("Atmos", rx(#"\batmos\b"#)), ("TrueHD", rx(#"\btrue[ ._-]?hd\b"#)),
         ("DTS-HD", rx(#"\bdts[ ._-]?(hd|x|ma)"#)), ("DTS", rx(#"\bdts\b"#)),
@@ -59,7 +66,9 @@ struct StreamInfo: Hashable {
     ]
 
     static func parse(_ s: StreamItem) -> StreamInfo {
-        let text = [s.name, s.title, s.filename].compactMap { $0 }.joined(separator: "\n")
+        // Some add-ons write "4K" and "1080p" in decorative letters.
+        let raw = [s.name, s.title, s.filename].compactMap { $0 }.joined(separator: "\n")
+        let text = raw.precomposedStringWithCompatibilityMapping
         var i = StreamInfo()
         if has(uhd, text) { i.resolution = .uhd }
         else if has(p1080, text) { i.resolution = .p1080 }
@@ -70,7 +79,8 @@ struct StreamInfo: Hashable {
         i.audio = audioKinds.first { has($0.1, text) }?.0
         i.isTheaterRip = has(rip, text)
         i.isRemux = has(remux, text)
-        i.cached = has(cachedMark, text) && !has(uncachedMark, text)
+        i.waits = has(uncachedMark, text)
+        i.cached = has(cachedMark, text) && !i.waits
         if let bytes = s.videoSize, bytes > 0 {
             i.size = Int64(bytes)
         } else if let g = groups(sizeRx, text), let n = Double(g[0].replacingOccurrences(of: ",", with: ".")) {
@@ -78,6 +88,8 @@ struct StreamInfo: Hashable {
             i.size = Int64(n * (unit.hasPrefix("t") ? 1_099_511_627_776 : unit.hasPrefix("g") ? 1_073_741_824 : 1_048_576))
         }
         i.seeders = groups(seedRx, text).flatMap { Int($0[0]) }
+        let isBare = i.resolution == .sd && i.codec == .other && i.audio == nil && i.size == nil && s.filename == nil
+        i.isNotice = s.infoHash == nil && (has(noticeSure, text) || isBare && (has(noticeMark, raw) || has(noticeWords, text)))
         return i
     }
 
@@ -91,6 +103,8 @@ struct RankedStream: Identifiable, Hashable {
     var item: StreamItem
     var info: StreamInfo
     var score: Double
+    /// The debrid service that can play this torrent at once.
+    var readyAt: Debrid.Service?
     var id: String { "\(item.addonIndex)|\(item.url ?? item.infoHash ?? item.externalUrl ?? item.ytId ?? "")|\(item.fileIdx ?? -1)|\(item.title ?? "")" }
 }
 
@@ -101,6 +115,9 @@ struct StreamRanker {
     var quality: Quality
     var preferredBingeGroup: String?
     var canPlayTorrents = false
+    /// Torrents a debrid service of the user can play at once, and those that none of them has.
+    var ready: [String: Debrid.Service] = [:]
+    var missing: Set<String> = []
     var hardwareAV1 = StreamRanker.deviceHasAV1
 
     static let deviceHasAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
@@ -110,7 +127,7 @@ struct StreamRanker {
         return items.compactMap { item -> RankedStream? in
             guard item.url != nil || item.infoHash != nil || item.externalUrl != nil || item.ytId != nil else { return nil }
             let info = StreamInfo.parse(item)
-            let r = RankedStream(item: item, info: info, score: score(item, info))
+            let r = RankedStream(item: item, info: info, score: score(item, info), readyAt: item.url == nil ? item.infoHash.flatMap { ready[$0] } : nil)
             return seen.insert(r.id).inserted ? r : nil
         }
         .sorted { $0.score != $1.score ? $0.score > $1.score : $0.item.addonIndex < $1.item.addonIndex }
@@ -118,20 +135,28 @@ struct StreamRanker {
 
     func score(_ s: StreamItem, _ i: StreamInfo) -> Double {
         var n = 0.0
-        if s.url != nil { n += 29 } else if s.infoHash != nil { n += canPlayTorrents ? 0 : -200 } else { n -= 120 }
-        if i.cached { n += 35 }
+        if i.isNotice { n -= 400 }
+        // A direct link plays at once unless the add-on says otherwise, whether or not it praises itself as cached.
+        if s.url != nil { n += i.waits ? 29 : 64 }
+        else if let h = s.infoHash {
+            if ready[h] != nil { n += 64 }
+            else if !canPlayTorrents { n -= 200 }
+            else if missing.contains(h) { n -= 60 }
+            else if i.cached { n += 35 }
+        } else { n -= 120 }
 
+        // Large enough that the chosen resolution really comes first, before codec, sound and the order of add-ons.
         switch (quality, i.resolution) {
-        case (.best, .uhd): n += 25
-        case (.best, .p1080): n += 20
-        case (.best, .p720): n += 8
-        case (.balanced, .p1080): n += 25
-        case (.balanced, .p720): n += 14
-        case (.balanced, .uhd): n += 10
-        case (.battery, .p720): n += 25
-        case (.battery, .p1080): n += 16
-        case (.battery, .p480): n += 12
-        case (.battery, .uhd): n -= 10
+        case (.best, .uhd): n += 60
+        case (.best, .p1080): n += 40
+        case (.best, .p720): n += 16
+        case (.balanced, .p1080): n += 50
+        case (.balanced, .p720): n += 28
+        case (.balanced, .uhd): n += 20
+        case (.battery, .p720): n += 50
+        case (.battery, .p1080): n += 32
+        case (.battery, .p480): n += 24
+        case (.battery, .uhd): n -= 20
         case (_, .p480): n += 2
         default: break
         }

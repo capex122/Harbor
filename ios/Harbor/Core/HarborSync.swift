@@ -33,7 +33,11 @@ final class HarborSync {
         var edits: [Edit] = []
         /// Changes of the other profiles that could not be sent before the user switched.
         var parked: [String: [Edit]]?
+        var sorting: Sorting?
     }
+    /// In the first version the Stremio account stayed the same when the profile changed, so the titles of its owner got
+    /// into the library of every profile, and from there into Continue watching. This takes them out again, once.
+    private struct Sorting: Codable { var owners: [String] = []; var titles: [String]?; var done: Set<String> = [] }
 
     private var state: State
     private(set) var isSyncing = false
@@ -56,6 +60,49 @@ final class HarborSync {
         state = Files.load(State.self, Self.file) ?? State()
         // An older version did not keep the profiles as the server has them, nor the documents this one knows.
         if state.profile != nil, state.revs[Self.rosterKey] == nil { state.rev = 0 }
+        if !UserDefaults.standard.bool(forKey: "harbor.sync.sorted") {
+            UserDefaults.standard.set(true, forKey: "harbor.sync.sorted")
+            if state.profiles.count > 1 { sortProfiles() }
+        }
+    }
+    /// Called at once at the start, before anything of the wrong account can be loaded again.
+    func sortProfiles() {
+        guard let first = state.profiles.first(where: \.isPrimary)?.id else { return }
+        StremioAccount.shared.setAside()
+        if state.profile != first { AddonStore.shared.copy(to: first) }
+        state.sorting = Sorting()
+        // The whole watch documents are needed, not only what is new.
+        state.rev = 0
+        save()
+    }
+    private func sortLibraries() async throws {
+        guard var s = state.sorting, let me = state.profile else { return }
+        if s.titles == nil {
+            let first = state.profiles.first(where: \.isPrimary)?.id ?? me
+            if let found = try await StremioAccount.shared.askAside() {
+                var rows: [[String: Any]] = []
+                do { rows = try await HarborAccount.shared.call("POST", "/identity/api/stremio/sessions/read", [:])["sessions"] as? [[String: Any]] ?? [] } catch is HarborAccount.Refused {}
+                s.owners = rows.filter { $0["userId"] as? String == found.user }.compactMap { $0["profile"] as? String }
+                s.titles = Array(found.titles)
+                if s.owners.isEmpty { s.owners = [first] }
+                StremioAccount.shared.give(asideTo: s.owners, active: me)
+            } else {
+                // Signed out since: what the first profile has is the best guess.
+                s.owners = [first]
+                s.titles = Array(Library.shared.ids(of: first, active: me))
+                StremioAccount.shared.give(asideTo: [], active: me)
+            }
+        }
+        if !s.owners.contains(me), s.done.insert(me).inserted {
+            let mine = Set(state.edits.filter { $0.section == .watchstate }.map(\.key))
+            // What was watched here and is still waiting to be sent belongs to this profile.
+            let own = Set(mine.compactMap { $0.split(separator: "/", maxSplits: 1).last.map { String($0.prefix { $0 != "|" }) } })
+            Library.shared.forget(Set(s.titles ?? []).subtracting(own))
+            if let d = document(.watchstate) { Library.shared.adopt(WatchDoc(d, old: [:]), except: mine) }
+        }
+        let left = state.profiles.contains { !s.owners.contains($0.id) && !s.done.contains($0.id) }
+        state.sorting = left ? s : nil
+        save()
     }
     private func save() { Files.save(state, Self.file) }
 
@@ -200,6 +247,8 @@ final class HarborSync {
 
     func choose(_ p: Profile) async {
         guard p.id != state.profile else { return }
+        // Otherwise the rest of a running video would count for the next profile.
+        PlayerController.shared.close()
         while isSyncing { try? await Task.sleep(for: .milliseconds(50)) }
         if !state.edits.isEmpty {
             // What cannot be sent in a few seconds waits until this profile is used again.
@@ -231,6 +280,7 @@ final class HarborSync {
         timer = nil
         restoring?.cancel()
         ProfileLock.forget(state.profiles.map(\.id))
+        if state.sorting?.titles == nil, state.sorting != nil, let me = state.profile { StremioAccount.shared.give(asideTo: [me], active: me) }
         for k in state.revs.keys { try? FileManager.default.removeItem(at: Self.docFile(k)) }
         state = State()
         docs = [:]
@@ -253,6 +303,7 @@ final class HarborSync {
         defer { isSyncing = false; save() }
         do {
             try await pull()
+            try await sortLibraries()
             try await push()
             lastSync = Date()
             await AddonStore.shared.start()
@@ -708,6 +759,7 @@ final class HarborSync {
 
     /// The desktop can share its Stremio session with the account, which saves the user a second sign-in.
     private func restoreStremio() async {
+        if StremioAccount.shared.isSignedIn { try? await StremioAccount.shared.sync() }
         guard !triedStremio, !StremioAccount.shared.isSignedIn, let id = state.profile else { return }
         triedStremio = true
         guard let o = try? await HarborAccount.shared.call("POST", "/identity/api/stremio/sessions/read", [:]), id == state.profile else { return }

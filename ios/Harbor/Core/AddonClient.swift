@@ -85,21 +85,35 @@ enum AddonClient {
         return nil
     }
 
+    struct StreamBatch { var addon: String; var items: [StreamItem]; var didAnswer = true }
+    /// Lets a test or a demo screen answer without add-ons.
+    nonisolated(unsafe) static var stub: [StreamBatch]?
+    /// AIOStreams asks many other add-ons before it answers (addonTimeoutFor in src/lib/streams/addons.ts).
+    static func patience(_ a: Addon) -> TimeInterval {
+        "\(a.manifest.id) \(a.manifest.name) \(a.transportUrl)".range(of: "aio[ -]?streams", options: [.regularExpression, .caseInsensitive]) == nil ? 25 : 60
+    }
+    /// Some add-on servers turn away what does not look like a browser; the desktop sends this too.
+    private static let browser = ["Accept": "application/json, text/plain, */*",
+                                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"]
+
     /// One batch per addon as it answers, so a slow addon never holds back a fast one.
-    static func streams(_ addons: [Addon], type: String, id: String) -> AsyncStream<[StreamItem]> {
+    static func streams(_ addons: [Addon], type: String, id: String) -> AsyncStream<StreamBatch> {
+        if let stub { return AsyncStream { out in stub.forEach { out.yield($0) }; out.finish() } }
         let targets = addons.enumerated().filter { $0.element.accepts("stream", type: type, id: id) }
         return AsyncStream { out in
             let task = Task {
-                await withTaskGroup(of: [StreamItem].self) { group in
+                await withTaskGroup(of: StreamBatch.self) { group in
                     for (index, addon) in targets {
                         group.addTask {
                             guard let u = url(addon.transportUrl, "stream/\(HTTP.encode(type))/\(HTTP.encode(id)).json"),
-                                  var list = try? await HTTP.json(Streams.self, u, timeout: 25).values else { return [] }
+                                  var list = try? await HTTP.json(Streams.self, u, headers: browser, timeout: patience(addon)).values else {
+                                return StreamBatch(addon: addon.manifest.name, items: [], didAnswer: false)
+                            }
                             for i in list.indices {
                                 list[i].addonName = addon.manifest.name
                                 list[i].addonIndex = index
                             }
-                            return list
+                            return StreamBatch(addon: addon.manifest.name, items: list)
                         }
                     }
                     for await batch in group { out.yield(batch) }

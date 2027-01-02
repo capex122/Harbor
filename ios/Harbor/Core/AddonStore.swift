@@ -75,5 +75,10 @@ final class AddonStore {
         merge(theirs)
     }
 
+    /// In the first version all profiles had the same add-ons. They stay with this one too.
+    func copy(to profile: String) {
+        if Files.load([Addon].self, profile + "-addons.json") == nil { Files.save(addons, profile + "-addons.json") }
+    }
+
     private func save() { Files.save(addons, "addons.json") }
 }

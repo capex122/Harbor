@@ -45,11 +45,12 @@ struct SettingsView: View {
                     }
                     LabeledContent("Subtitle size") { Slider(value: $s.subtitleSize, in: 14...38, step: 1).accessibilityLabel("Subtitle size") }
                 }
+                DebridSection()
                 Section {
                     TextField("http://192.168.1.20:11470", text: $s.streamingServer).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 } header: { SectionNote { Text("Streaming server") } } footer: { SectionNote {
-                    Text("Optional. The address of a Stremio-compatible server on your network. It is needed only for torrent sources, because this app does not download torrents itself.")
+                    Text("Optional. The address of a Stremio-compatible server on your network. Without a debrid service it is needed for torrent sources, because this app does not download torrents itself.")
                 } }
                 KeysSection()
                 Section(header: SectionNote { Text("App") }) {
@@ -144,6 +145,36 @@ private struct HarborSignInView: View {
                 }
             }
         }
+    }
+}
+
+/// Accounts that turn torrent sources into links, which is where most 4K and 1080p sources come from.
+private struct DebridSection: View {
+    @State private var keys = Dictionary(uniqueKeysWithValues: Debrid.Service.allCases.map { ($0, $0.key) })
+    @State private var results: [Debrid.Service: String] = [:]
+    @State private var checking = false
+    var body: some View {
+        Section {
+            ForEach(Debrid.Service.allCases) { s in
+                VStack(alignment: .leading, spacing: 4) {
+                    SecureField("\(s.title) key", text: .init(get: { keys[s] ?? "" }, set: { keys[s] = $0; s.key = $0; results[s] = nil }))
+                        .textContentType(.none).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if let r = results[s] { Text("\(s.title): \(r)").font(.footnote).foregroundStyle(Theme.muted) }
+                }
+            }
+            if !Debrid.mine.isEmpty || keys.values.contains(where: { !$0.isEmpty }) {
+                Button(checking ? "Checking" : "Check keys") {
+                    checking = true
+                    Task {
+                        for d in Debrid.mine { do { results[d.service] = try await d.account() } catch { results[d.service] = error.localizedDescription } }
+                        checking = false
+                    }
+                }
+                .disabled(checking)
+            }
+        } header: { SectionNote { Text("Debrid services") } } footer: { SectionNote {
+            Text("Most 4K and 1080p sources need this. Enter the same key as in Harbor on your computer, which does not pass it on to other devices. It stays on this phone and goes only to that service.")
+        } }
     }
 }
 

@@ -34,7 +34,11 @@ struct PlayRequest: Identifiable {
             startAt: Library.shared.resumePosition(meta.id, videoId: video.id),
             subtitles: s.item.subtitles, bingeGroup: s.item.bingeGroup,
             sourceName: [s.item.addonName, s.info.resolution.label].joined(separator: " · "),
-            alternatives: alternatives.filter { $0.id != s.id && SourceFinder.playURL($0.item) != nil })
+            alternatives: alternatives.filter { a in
+                // A torrent that was opened through a debrid service has got a link since.
+                let isSame = a.item.infoHash != nil && a.item.infoHash == s.item.infoHash && a.item.fileIdx == s.item.fileIdx
+                return a.id != s.id && !isSame && SourceFinder.isPlayable(a.item)
+            })
     }
 }
 
@@ -257,17 +261,24 @@ final class PlayerController {
         progressTask?.cancel()
         progressTask = nil
         let resumeAt = hasPicture ? (engine?.currentTime ?? r.startAt) : r.startAt
-        if attempts < 3, let meta = r.meta, let video = r.video, let next = r.alternatives.first,
-           var retry = PlayRequest.make(next, meta: meta, video: video, alternatives: Array(r.alternatives.dropFirst())) {
+        if attempts < 3, !r.alternatives.isEmpty { notice = "That source did not play. Trying another one." }
+        Task { await tryNext(r, message, resumeAt, mine) }
+    }
+    private func tryNext(_ r: PlayRequest, _ message: String, _ resumeAt: Double?, _ mine: Int) async {
+        var left = r.alternatives
+        while attempts < 3, let meta = r.meta, let video = r.video, !left.isEmpty {
             attempts += 1
-            notice = "That source did not play. Trying another one."
-            retry.startAt = resumeAt
-            start(retry)
-        } else {
-            failure = message
-            notice = nil
-            UIApplication.shared.isIdleTimerDisabled = false
+            let next = left.removeFirst()
+            let opened = try? await SourceFinder.open(next, video)
+            guard mine == generation else { return }
+            if let opened, var retry = PlayRequest.make(opened, meta: meta, video: video, alternatives: left) {
+                retry.startAt = resumeAt
+                return start(retry)
+            }
         }
+        failure = message
+        notice = nil
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     private func ended() {
@@ -291,9 +302,11 @@ final class PlayerController {
         let mine = generation
         Task {
             let list = await SourceFinder.playable(meta, videoId: next.id, bingeGroup: r.bingeGroup)
+            var best: RankedStream?
+            for s in list.prefix(3) where best == nil && mine == generation { best = try? await SourceFinder.open(s, next) }
             isFindingNext = false
             guard mine == generation else { return }
-            if let best = list.first, let req = PlayRequest.make(best, meta: meta, video: next, alternatives: list) {
+            if let best, let req = PlayRequest.make(best, meta: meta, video: next, alternatives: list) {
                 play(req)
             } else {
                 engine?.pause()

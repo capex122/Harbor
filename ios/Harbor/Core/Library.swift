@@ -200,6 +200,15 @@ final class Library {
         }
     }
 
+    /// Takes out titles that came from the account of somebody else.
+    func forget(_ ids: Set<String>) {
+        for id in ids { entries[id] = nil }
+        scheduleSave()
+    }
+    func ids(of profile: String, active: String?) -> Set<String> {
+        Set(profile == active ? entries.keys : (Files.load([String: LibraryEntry].self, profile + "-" + file) ?? [:]).keys)
+    }
+
     /// Puts the data of one profile away and brings back that of another.
     func swap(from old: String, to new: String) {
         flush()

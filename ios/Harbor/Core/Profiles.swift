@@ -3,16 +3,17 @@ import Foundation
 import Observation
 
 /// PINs of profiles, hashed as the desktop does (src/lib/profile-password.ts). Harbor keeps them out of the account on
-/// purpose, so each device has its own.
+/// purpose, so each device has its own. Like there, they are kept in the app's settings and not in the keychain, which
+/// would remember a forgotten PIN even after the app was deleted.
 enum ProfileLock {
     enum Kind: String { case profile, parent }
     static func hash(_ pin: String) -> String {
         SHA256.hash(data: Data("harbor-profile-v1|\(pin)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
     private static func key(_ k: Kind, _ id: String) -> String { "pin.\(k.rawValue).\(id)" }
-    static func isSet(_ k: Kind, _ id: String) -> Bool { Keychain.get(key(k, id)) != nil }
-    static func set(_ pin: String?, _ k: Kind, _ id: String) { Keychain.set(pin.map(hash), key(k, id)) }
-    static func opens(_ pin: String, _ k: Kind, _ id: String) -> Bool { Keychain.get(key(k, id)) == hash(pin) }
+    static func isSet(_ k: Kind, _ id: String) -> Bool { UserDefaults.standard.string(forKey: key(k, id)) != nil }
+    static func set(_ pin: String?, _ k: Kind, _ id: String) { UserDefaults.standard.set(pin.map(hash), forKey: key(k, id)) }
+    static func opens(_ pin: String, _ k: Kind, _ id: String) -> Bool { UserDefaults.standard.string(forKey: key(k, id)) == hash(pin) }
     static func forget(_ ids: [String]) { for id in ids { set(nil, .profile, id); set(nil, .parent, id) } }
 }
 

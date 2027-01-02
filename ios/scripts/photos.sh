@@ -67,6 +67,7 @@ photo manga-reader more manga-reader movie 14
 photo manga-reader-double more manga-reader movie 14 "" double
 photo manga-settings more manga-reader movie 14 settings
 server=()
+photo sources home sources series 7
 photo movie home tt1160419
 photo show home tt0903747 series
 export SIMCTL_CHILD_HARBOR_SCROLL=end

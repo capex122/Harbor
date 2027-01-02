@@ -287,24 +287,38 @@ struct SourcesView: View {
     var video: Video
     @State private var finder = SourceFinder()
     @State private var pick: RankedStream?
+    /// Nil shows every resolution.
+    @State private var only: StreamInfo.Resolution?
+    @State private var opening: String?
+    @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(finder.ranked) { s in
-                    Button { choose(s) } label: { SourceRow(source: s, isBest: s.id == finder.ranked.first?.id) }
-                        .listRowBackground(Theme.surface)
+                if let problem { Text(problem).font(.footnote).foregroundStyle(Theme.accent).listRowBackground(Color.clear) }
+                if counts.count > 1 { chips.listRowBackground(Color.clear).listRowInsets(.init()).listRowSeparator(.hidden) }
+                ForEach(shown) { s in
+                    Button { choose(s) } label: { SourceRow(source: s, isBest: s.id == best, isOpening: s.id == opening) }
+                        .disabled(opening != nil).listRowBackground(Theme.surface)
                 }
                 if finder.isSearching {
                     HStack { ProgressView(); Text("Asking your addons").foregroundStyle(Theme.muted) }.listRowBackground(Color.clear)
                 }
                 if finder.torrentOnly > 0 {
-                    Text("\(finder.torrentOnly) torrent-only sources are hidden. They need a streaming server, which you can set in Settings.")
-                        .font(.footnote).foregroundStyle(Theme.muted).listRowBackground(Color.clear)
+                    Text(hidden).font(.footnote).foregroundStyle(Theme.muted).listRowBackground(Color.clear)
                 }
                 if finder.hasSearched, finder.ranked.isEmpty, finder.torrentOnly == 0 { empty.listRowBackground(Color.clear) }
+                if !finder.notices.isEmpty || !finder.silent.isEmpty {
+                    Section(header: SectionNote { Text("Messages from your add-ons") }) {
+                        ForEach(finder.notices) { n in
+                            Button { answer(n) } label: { NoticeRow(text: n.item.title ?? n.item.name ?? "", addon: n.item.addonName) }.disabled(opening != nil)
+                        }
+                        ForEach(Array(finder.silent.enumerated()), id: \.offset) { _, name in NoticeRow(text: "Did not answer. Pull down to ask again.", addon: name) }
+                    }
+                    .listRowBackground(Theme.surface)
+                }
             }
             .harborList()
             .navigationTitle([video.id == meta.id ? nil : video.code, video.title].compactMap { $0 }.joined(separator: " · "))
@@ -313,6 +327,7 @@ struct SourcesView: View {
         }
         .presentationDetents([.medium, .large])
         .task { await finder.search(meta, videoId: video.id) }
+        .refreshable { await finder.search(meta, videoId: video.id) }
         // The player opens once this sheet is gone; iOS cannot show both at the same time.
         .onDisappear {
             if let pick, let r = PlayRequest.make(pick, meta: meta, video: video, alternatives: finder.ranked) { PlayerController.shared.play(r) }
@@ -326,28 +341,96 @@ struct SourcesView: View {
                            : "Harbor comes without sources. Add your own addons under More, Addons, or sign in to Stremio in Settings to bring yours along.")
     }
 
+    private var shown: [RankedStream] { only.map { r in finder.ranked.filter { $0.info.resolution == r } } ?? finder.ranked }
+    /// A link that opens somewhere else is never the best match.
+    private var best: String? { shown.first { SourceFinder.isPlayable($0.item) }?.id }
+    private var counts: [(StreamInfo.Resolution, Int)] {
+        Dictionary(grouping: finder.ranked, by: \.info.resolution).map { ($0.key, $0.value.count) }.sorted { $0.0 > $1.0 }
+    }
+    private var chips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                chip("All", nil, finder.ranked.count)
+                ForEach(counts, id: \.0) { r, n in chip(r == .sd ? "Other" : r.label, r, n) }
+            }
+            .padding(.horizontal, 4)
+        }
+        .scrollIndicators(.hidden)
+    }
+    private func chip(_ name: String, _ r: StreamInfo.Resolution?, _ n: Int) -> some View {
+        Button { only = r } label: {
+            Text("\(name) \(n)").font(.subheadline.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 36)
+                .foregroundStyle(only == r ? Theme.look.onAccent : Theme.ink).background(only == r ? Theme.accent : Theme.elevated, in: .capsule)
+        }
+        .buttonStyle(.plain).accessibilityLabel("\(name), \(n) sources").accessibilityAddTraits(only == r ? .isSelected : [])
+    }
+    private var hidden: String {
+        let n = finder.torrentOnly, sharp = finder.torrentOnlySharp
+        return "\(n) torrent \(n == 1 ? "source is" : "sources are") hidden\(sharp > 0 ? ", \(sharp) of them in 4K or 1080p" : ""). "
+            + "To play them, enter the key of your debrid service under More, Settings. The computer does not pass that key on."
+    }
+
     private func choose(_ s: RankedStream) {
+        problem = nil
+        if s.item.url == nil, s.item.infoHash != nil {
+            opening = s.id
+            Task {
+                do { pick = try await SourceFinder.open(s, video); dismiss() } catch { problem = error.localizedDescription }
+                opening = nil
+            }
+            return
+        }
         if SourceFinder.playURL(s.item) != nil { pick = s; dismiss(); return }
+        visit(s)
+    }
+    private func visit(_ s: RankedStream) {
         let link = s.item.externalUrl ?? s.item.ytId.map { "https://www.youtube.com/watch?v=\($0)" }
         if let link, let u = URL(string: link) { openURL(u) }
+    }
+    /// "Select this stream, then retry": the add-on waits for its address to be called. Nothing is played.
+    private func answer(_ n: RankedStream) {
+        guard let u = n.item.url.flatMap(URL.init(string:)) else { return visit(n) }
+        opening = n.id
+        Task {
+            var r = URLRequest(url: u, timeoutInterval: 30)
+            r.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+            n.item.headers.forEach { r.setValue($1, forHTTPHeaderField: $0) }
+            if let (bytes, _) = try? await HTTP.session.bytes(for: r) { bytes.task.cancel() }
+            await finder.search(meta, videoId: video.id)
+            opening = nil
+        }
+    }
+}
+
+private struct NoticeRow: View {
+    var text: String
+    var addon: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.footnote).foregroundStyle(Theme.ink.opacity(0.85)).lineLimit(4)
+            Text(addon).font(.caption2).foregroundStyle(Theme.muted)
+        }
     }
 }
 
 private struct SourceRow: View {
     var source: RankedStream
     var isBest: Bool
+    var isOpening = false
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 if isBest { tag("Best match", filled: true) }
                 ForEach(source.info.badges, id: \.self) { tag($0, filled: false) }
                 Spacer(minLength: 0)
+                if isOpening { ProgressView().controlSize(.small) }
             }
             Text(source.item.filename ?? source.item.title ?? source.item.name ?? "Source").font(.subheadline).lineLimit(2)
             HStack(spacing: 8) {
                 Text(source.item.addonName)
                 if let b = source.info.size { Text(b.formatted(.byteCount(style: .file))) }
-                if SourceFinder.playURL(source.item) == nil { Label("Opens outside Harbor", systemImage: "arrow.up.right") }
+                if let d = source.readyAt { Label("Ready at \(d.title)", systemImage: "bolt.fill") }
+                if !SourceFinder.isPlayable(source.item) { Label("Opens outside Harbor", systemImage: "arrow.up.right") }
             }
             .font(.caption).foregroundStyle(Theme.muted)
         }

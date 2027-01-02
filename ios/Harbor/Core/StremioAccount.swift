@@ -30,12 +30,61 @@ final class StremioAccount {
         lastSync = .distantPast
     }
 
+    // MARK: A session of an unknown profile
+
+    private static let asideKey = "stremio.authKey.aside"
+    @ObservationIgnored private var aside: String?
+    /// Until now all profiles used one Stremio account. It rests here until it is known whose it is, so that its
+    /// library cannot get into the profile of somebody else.
+    func setAside() {
+        guard let key = authKey else { return }
+        aside = key
+        Keychain.set(key, Self.asideKey)
+        UserDefaults.standard.set(email, forKey: "stremio.email.aside")
+        authKey = nil
+        email = nil
+        Keychain.set(nil, "stremio.authKey")
+        UserDefaults.standard.removeObject(forKey: "stremio.email")
+    }
+    /// The user and the titles of that session. Nil if there is none or it has ended.
+    func askAside() async throws -> (user: String, titles: Set<String>)? {
+        guard let key = aside ?? Keychain.get(Self.asideKey) else { return nil }
+        aside = key
+        do {
+            guard let user = (try await Self.call("getUser", ["authKey": key]) as? [String: Any])?["_id"] as? String else { throw URLError(.cannotParseResponse) }
+            let items = try await Self.call("datastoreGet", ["authKey": key, "collection": "libraryItem", "ids": [String](), "all": true]) as? [[String: Any]] ?? []
+            return (user, Set(items.compactMap { $0["_id"] as? String }))
+        } catch is Refused { return nil }
+    }
+    func give(asideTo owners: [String], active: String) {
+        if let key = aside {
+            let d = UserDefaults.standard, name = d.string(forKey: "stremio.email.aside") ?? "Signed in"
+            for o in owners {
+                if o != active { Keychain.set(key, "stremio.authKey." + o); d.set(name, forKey: "stremio.email." + o) }
+                else if authKey == nil {
+                    authKey = key
+                    email = name
+                    Keychain.set(key, "stremio.authKey")
+                    d.set(name, forKey: "stremio.email")
+                    lastSync = .distantPast
+                }
+            }
+        }
+        aside = nil
+        Keychain.set(nil, Self.asideKey)
+        UserDefaults.standard.removeObject(forKey: "stremio.email.aside")
+    }
+
     struct Refused: LocalizedError {
         var message: String
         var errorDescription: String? { message }
     }
 
+    /// Lets the tests answer without the real service.
+    nonisolated(unsafe) static var stub: ((_ path: String, _ body: [String: Any]) throws -> Any)?
+
     private nonisolated static func call(_ path: String, _ body: [String: Any]) async throws -> Any {
+        if let stub { return try stub(path, body) }
         guard let url = URL(string: "https://api.strem.io/api/\(path)") else { throw URLError(.badURL) }
         let data = try await HTTP.postJSON(url, body: body)
         guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw URLError(.cannotParseResponse) }

@@ -11,7 +11,7 @@ enum Smoke {
     /// The book that scripts/photos.sh opens to photograph the reader while it reads aloud.
     static var demoBook: URL? { Files.list("Books", extensions: ["epub"]).first }
     /// A screen that is only reached by touch: "reader", "book", "manga-title" or "manga-reader".
-    static let demo: String? = env["HARBOR_OPEN"].flatMap { ["reader", "book", "manga-title", "manga-reader", "manga-library", "songs"].contains($0) ? $0 : nil }
+    static let demo: String? = env["HARBOR_OPEN"].flatMap { ["reader", "book", "manga-title", "manga-reader", "manga-library", "songs", "sources"].contains($0) ? $0 : nil }
     static var panel: String? { env["HARBOR_PANEL"].flatMap { $0.isEmpty ? nil : $0 } }
     static var mode: String? { env["HARBOR_MODE"].flatMap { $0.isEmpty ? nil : $0 } }
     private static let player = PlayerController.shared
@@ -57,6 +57,22 @@ enum Smoke {
         ProfileLock.set("1234", .profile, "d2")
         await HarborSync.shared.sync(force: true)
         if account != "home" { ProfileGate.shared.open() }
+    }
+    /// What add-ons really send: sources in every resolution among messages, a rating and torrents.
+    static func demoSources() {
+        func direct(_ title: String, _ gb: Int) -> StreamItem { var s = StreamItem(title: title, url: "http://127.0.0.1/\(title)"); s.videoSize = gb * 1_073_741_824; s.addonName = "Direct"; return s }
+        func note(_ title: String, _ addon: String) -> StreamItem { var s = StreamItem(title: title, url: "http://127.0.0.1/\(title.count)"); s.addonName = addon; return s }
+        var rating = StreamItem(title: "\u{274C} Episode: Rating not available\n\u{1F4FA} Series: 7.5/10 (105 votes)")
+        rating.externalUrl = "https://example.com"
+        rating.addonName = "Ratings"
+        let torrent = StreamItem(title: "Show.S01E01.2160p.WEB-DL.HEVC.mkv", infoHash: String(repeating: "a", count: 40))
+        AddonClient.stub = [
+            .init(addon: "Status", items: [note("\u{2139}\u{FE0F} Sync debrid account library now. Select this stream, then retry this title in a few seconds.", "Status"), rating,
+                                           note("Non-debrid searches disabled, use a debrid provider or another instance", "Status")]),
+            .init(addon: "Direct", items: [direct("Show.S01E01.720p.WEB-DL.H.264.AAC.mkv", 1), direct("Show.S01E01.1080p.WEB-DL.HEVC.DDP5.1.mkv", 3), direct("Show.S01E01.2160p.WEB-DL.DV.HEVC.Atmos.mkv", 12)]),
+            .init(addon: "Torrents", items: [torrent]), .init(addon: "Slow add-on", items: [], didAnswer: false),
+        ]
+        AppSettings.shared.quality = .best
     }
     static func demoNotes(_ f: URL) async {
         guard let b = try? await BookTarget.file(f, nil).resolve(), let c = try? await b.load().first else { return }
@@ -286,6 +302,7 @@ enum Smoke {
 
 /// The screens behind Smoke.demo.
 struct DemoScreen: View {
+    init() { if Smoke.demo == "sources" { Smoke.demoSources() } }
     @State private var ref: MangaRef?
     @State private var book: Book?
     @State private var error: String?
@@ -296,6 +313,7 @@ struct DemoScreen: View {
             case "reader": if let f = Smoke.demoBook, isReady { BookReader(target: .file(f, nil), listen: Smoke.mode == nil, panel: Smoke.panel.flatMap(BookReader.Panel.init)) }
             case "book": if let book { NavigationStack { BookView(book: book) } }
             case "manga-library": NavigationStack { MangaLibraryView(part: Smoke.panel == "lists" ? .lists : .marks) }
+            case "sources": SourcesView(meta: Meta(id: "tt1", type: "series", name: "Show"), video: Video(id: "tt1:1:1", title: "Pilot", season: 1, episode: 1))
             case "songs": NavigationStack { SongsView(part: .likes) }
             case "manga-title": if let ref { NavigationStack { MangaView(source: ref.source, manga: ref.manga) } }
             default:

@@ -37,6 +37,100 @@ final class HarborTests: XCTestCase {
         XCTAssertEqual(r.last?.info.isTheaterRip, true)
     }
 
+    func testAddonMessagesAreNotSources() {
+        func item(_ text: String, size: Int? = nil) -> StreamItem { var s = stream(text); s.videoSize = size; return s }
+        var rating = StreamItem(title: "\u{274C} Episode: Rating not available\n\u{1F4FA} Series: 7.5/10 (105 votes)")
+        rating.externalUrl = "https://example.com"
+        let messages = [item("\u{2139}\u{FE0F} Sync debrid account library now. Select this stream, then retry this title in a few seconds."),
+                        item("Non-debrid searches disabled on ElfHosted, use a debrid provider or another instance"), rating]
+        for m in messages { XCTAssertTrue(StreamInfo.parse(m).isNotice, m.title ?? "") }
+        for real in [item("Server 1"), item("Show S01E01 720p"), item("\u{274C} Not Ready Film.2160p.mkv"), item("The Error", size: 2_000_000_000), StreamItem(title: "Disabled", infoHash: "aa")] {
+            XCTAssertFalse(StreamInfo.parse(real).isNotice, real.title ?? "")
+        }
+        for q in Quality.allCases {
+            let r = ranker(q).rank(messages + [stream("Film 480p")])
+            XCTAssertEqual(r.count, 4)
+            XCTAssertEqual(r.first?.info.resolution, .p480, "a message must never be the best match")
+        }
+    }
+
+    func testEveryQualityChoiceKeepsEveryResolution() {
+        let all = [stream("\u{26A1} Film 720p cached"), stream("Film 1080p TrueHD REMUX"), stream("Film 2160p DTS-HD REMUX HEVC"), stream("Film \u{1D7F0}\u{1D5DE} HEVC")]
+        for q in Quality.allCases { XCTAssertEqual(ranker(q).rank(all).count, 4) }
+        XCTAssertEqual(ranker(.best).rank(all).prefix(2).map(\.info.resolution), [.uhd, .uhd], "a link that calls itself cached must not push 4K down")
+        XCTAssertEqual(ranker(.best).rank(all).last?.info.resolution, .p720)
+    }
+
+    func testTorrentsOfADebridService() {
+        var r = ranker(.best)
+        let sharp = StreamItem(title: "Film 2160p HEVC", infoHash: "aa"), gone = StreamItem(title: "Film 2160p HEVC HDR", infoHash: "bb")
+        XCTAssertEqual(r.rank([sharp, stream("Film 720p")]).first?.info.resolution, .p720)
+        r.canPlayTorrents = true
+        r.ready = ["aa": .torBox]
+        r.missing = ["bb"]
+        let list = r.rank([gone, stream("Film 1080p"), sharp])
+        XCTAssertEqual(list.map(\.item.infoHash), ["aa", nil, "bb"])
+        XCTAssertEqual(list.first?.readyAt, .torBox)
+    }
+
+    func testPatienceWithAIOStreams() throws {
+        func addon(_ name: String) throws -> Addon { Addon(transportUrl: "https://a/manifest.json", manifest: try JSONDecoder().decode(Manifest.self, from: Data(#"{"id":"a","name":"\#(name)","version":"1"}"#.utf8))) }
+        XCTAssertEqual(AddonClient.patience(try addon("AIOStreams | X")), 60)
+        XCTAssertEqual(AddonClient.patience(try addon("Comet")), 25)
+    }
+
+    func testFileOfATorrent() {
+        func f(_ n: String, _ s: Int64) -> Debrid.File { .init(name: n, size: s, ref: n) }
+        let pack = [f("/Show/Show.S01E01.mkv", 5), f("/Show/Show.S01E02.mkv", 4), f("/Show/Show.S01E12.mkv", 9), f("/Show/info.nfo", 1)]
+        XCTAssertEqual(Debrid.pick(pack, .init(season: 1, episode: 2), ordered: true)?.size, 4)
+        XCTAssertEqual(Debrid.pick(pack, .init(file: "show.s01e12.mkv", season: 1, episode: 2), ordered: true)?.size, 9)
+        XCTAssertNil(Debrid.pick(pack, .init(season: 2, episode: 2), ordered: true), "the wrong episode must not start")
+        XCTAssertEqual(Debrid.pick([f("Anime - 13.mkv", 1), f("Anime - 14.mkv", 2)], .init(index: 1, season: 2, episode: 1), ordered: true)?.size, 2)
+        XCTAssertEqual(Debrid.pick([f("Film.mkv", 50), f("Film-sample.mkv", 90), f("extra.mp4", 2)], .init(), ordered: true)?.name, "Film.mkv")
+        XCTAssertNil(Debrid.pick([f("a.rar", 1)], .init(), ordered: true))
+    }
+
+    func testDebridLinks() async throws {
+        // What each service answers, by the end of the address.
+        func client(_ s: Debrid.Service, _ answers: [(String, String)]) -> Debrid {
+            Debrid(service: s, key: "k", pause: .milliseconds(1)) { r in
+                let path = r.url?.path() ?? ""
+                XCTAssertTrue(s == .premiumize ? r.url?.query()?.contains("apikey=k") == true : r.value(forHTTPHeaderField: "Authorization") == "Bearer k")
+                guard let a = answers.first(where: { path.hasSuffix($0.0) }) else { return (404, Data()) }
+                return (200, Data(a.1.utf8))
+            }
+        }
+        let want = Debrid.Want(season: 1, episode: 2), hash = String(repeating: "a", count: 40)
+        var step = 0
+        let rd = Debrid(service: .realDebrid, key: "k", pause: .milliseconds(1)) { r in
+            let path = r.url?.path() ?? ""
+            if path.hasSuffix("addMagnet") { return (201, Data(#"{"id":"R"}"#.utf8)) }
+            if path.hasSuffix("selectFiles/R") { XCTAssertEqual(r.httpBody.map { String(decoding: $0, as: UTF8.self) }, "files=8"); step = 1; return (204, Data()) }
+            if path.hasSuffix("unrestrict/link") { return (200, Data(#"{"download":"https://x/rd"}"#.utf8)) }
+            let chosen = step
+            return (200, Data(#"{"status":"\#(chosen == 0 ? "waiting_files_selection" : "downloaded")","links":["https://h/1"],"files":[{"id":7,"path":"/S01E01.mkv","bytes":1,"selected":0},{"id":8,"path":"/S01E02.mkv","bytes":1,"selected":\#(chosen)}]}"#.utf8))
+        }
+        var links = [try await rd.link(hash, want).absoluteString]
+        links.append(try await client(.torBox, [("createtorrent", #"{"success":true,"data":{"torrent_id":5}}"#), ("requestdl", #"{"success":true,"data":"https://x/tb"}"#),
+                                                ("mylist", #"{"success":true,"data":{"download_finished":true,"files":[{"id":0,"name":"a/S01E02.mkv","size":1}]}}"#)]).link(hash, want).absoluteString)
+        links.append(try await client(.allDebrid, [("upload", #"{"status":"success","data":{"magnets":[{"id":3}]}}"#), ("magnet/status", #"{"status":"success","data":{"magnets":{"id":3,"statusCode":4}}}"#),
+                                                   ("files", #"{"status":"success","data":{"magnets":[{"id":"3","files":[{"n":"a","e":[{"n":"S01E02.mkv","s":1,"l":"https://h/2"}]}]}]}}"#),
+                                                   ("unlock", #"{"status":"success","data":{"link":"https://x/ad"}}"#)]).link(hash, want).absoluteString)
+        links.append(try await client(.premiumize, [("directdl", #"{"status":"success","content":[{"path":"a/S01E02.mkv","size":"1","link":"https://x/pm"}]}"#)]).link(hash, want).absoluteString)
+        links.append(try await client(.debridLink, [("add", #"{"success":true,"value":{"id":"z"}}"#), ("list", #"{"success":true,"value":[{"id":"z","status":6,"files":[{"name":"S01E02.mkv","size":1,"downloadUrl":"https://x/dl"}]}]}"#)]).link(hash, want).absoluteString)
+        XCTAssertEqual(links, ["rd", "tb", "ad", "pm", "dl"].map { "https://x/\($0)" })
+
+        let have = await client(.torBox, [("checkcached", #"{"success":true,"data":{"\#(hash)":{"name":"x"}}}"#)]).ready([hash, "bb"])
+        XCTAssertEqual(have.have, [hash])
+        XCTAssertTrue(have.isComplete)
+        let down = await client(.premiumize, []).ready([hash])
+        XCTAssertFalse(down.isComplete, "no answer does not mean that the torrent is missing")
+        do {
+            _ = try await Debrid(service: .torBox, key: "k", send: { _ in (403, Data(#"{"success":false,"error":"BAD_TOKEN","detail":"x"}"#.utf8)) }).link(hash, want)
+            XCTFail("a refused key must be reported")
+        } catch let e as Debrid.Failure { XCTAssertTrue(e.message.contains("did not accept your key")) }
+    }
+
     // MARK: Addons
 
     func testAddonLinks() {
@@ -684,6 +778,49 @@ final class HarborTests: XCTestCase {
         await sync.sync(force: true)
         XCTAssertEqual(marks.marks.count, 2)
         XCTAssertTrue(music.isLiked("sub:9"), "the account does not know this song, so it cannot remove it")
+    }
+
+    /// The first version gave every profile the Stremio library of the first one.
+    @MainActor func testTitlesOfAnotherProfileLeaveContinueWatching() async throws {
+        let now = HarborSync.now
+        let own: [String: Any] = ["id": "tt702", "name": "Mine", "type": "series", "season": 1, "episode": 1, "positionMs": 60_000, "durationMs": 600_000, "t": now]
+        let docs: [String: [String: Any]] = [
+            "account:profiles": ["profiles": [["syncId": "w1", "name": "One", "isPrimary": true], ["syncId": "w2", "name": "Two"]]],
+            "w2:watchstate": ["v": 1, "items": ["watching": ["kind": "watching", "rows": ["tt702": own]]]],
+        ]
+        HarborAccount.stub = { _, path, _, _ in
+            if path.hasSuffix("/login") { return (200, ["token": "t", "refresh": "r", "user": ["username": "tester"]]) }
+            if path.contains("/sync/v1/state") { return (200, ["rev": 1, "docs": docs.map { ["key": $0.key, "rev": 1, "value": $0.value] as [String: Any] }]) }
+            if path.hasSuffix("/sessions/read") { return (200, ["on": true, "sessions": [["profile": "w1", "userId": "u1", "authKey": "k1"]]]) }
+            return (404, [:])
+        }
+        func item(_ id: String) -> [String: Any] {
+            ["_id": id, "name": id, "type": "movie", "_mtime": ISODate.string(Date()), "state": ["timeOffset": 600_000, "duration": 6_000_000, "video_id": id, "lastWatched": ISODate.string(Date())] as [String: Any]]
+        }
+        StremioAccount.stub = { path, _ in
+            switch path {
+            case "login": return ["authKey": "k1", "user": ["email": "one"]] as [String: Any]
+            case "getUser": return ["_id": "u1", "email": "one"]
+            case "datastoreGet": return [item("tt701"), item("tt702")]
+            default: return ["addons": [Any]()]
+            }
+        }
+        defer { StremioAccount.shared.signOut(); HarborAccount.shared.signOut(); HarborAccount.stub = nil; StremioAccount.stub = nil; Self.forgetSlots() }
+        Self.forgetSlots()
+        try await HarborAccount.shared.signIn(username: "tester", password: "x")
+        let sync = HarborSync.shared, library = Library.shared
+        await sync.sync(force: true)
+        await sync.choose(try XCTUnwrap(sync.profiles.last))
+        // As the first version left it: the second profile with the account and the titles of the first.
+        try await StremioAccount.shared.signIn(email: "one", password: "x")
+        XCTAssertTrue(library.continueWatching.contains { $0.id == "tt701" })
+        sync.sortProfiles()
+        XCTAssertFalse(StremioAccount.shared.isSignedIn)
+        await sync.sync(force: true)
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(library.continueWatching.map(\.id), ["tt702"])
+        XCTAssertEqual(library.entries["tt702"]?.name, "Mine")
+        XCTAssertFalse(StremioAccount.shared.isSignedIn, "the account belongs to the first profile")
     }
 
     func testPinsHashLikeTheDesktop() {
